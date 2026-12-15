@@ -1307,19 +1307,6 @@ impl<D> SemanticModel<D> {
         members
     }
 
-    /// Every strict redefinition ancestor, from the canonical specialization closure.
-    fn collect_all_redefined_members(
-        &self,
-        member: DeclarationId,
-        into: &mut std::collections::BTreeSet<DeclarationId>,
-    ) {
-        into.extend(
-            self.types
-                .specialization()
-                .ancestors_in_scope(member, types::ScopeBits::Redefinition),
-        );
-    }
-
     /// The direct Redefinition targets owned by one Feature, preserving the distinction from
     /// its transitive redefinition ancestors used by Type::removeRedefinedFeatures.
     pub(crate) fn collect_redefined_members(
@@ -1392,32 +1379,45 @@ impl<D> SemanticModel<D> {
                         })
                     }),
             );
-            candidates.extend(self.inherited_feature_members_excluding(*general, excluded, memo));
+            match memo.get(general) {
+                Some(members) if !self.types.specialization().is_cyclic(*general) => {
+                    candidates.extend_from_slice(members)
+                }
+                _ => candidates
+                    .extend(self.inherited_feature_members_excluding(*general, excluded, memo)),
+            }
         }
         excluded.remove(&declaration);
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = std::collections::HashSet::with_capacity(candidates.len());
         candidates.retain(|candidate| seen.insert(*candidate));
         let owned = self.owned_feature_members(declaration);
         let mut owned_targets = std::collections::BTreeSet::new();
         for member in &owned {
             self.collect_redefined_members(*member, &mut owned_targets);
         }
-        let mut redefined = std::collections::BTreeSet::new();
-        for member in &candidates {
-            self.collect_all_redefined_members(*member, &mut redefined);
-        }
+        let mut redefined = candidates
+            .iter()
+            .flat_map(|member| {
+                self.types
+                    .specialization()
+                    .ancestors_in_scope(*member, types::ScopeBits::Redefinition)
+            })
+            .collect::<Vec<_>>();
+        redefined.sort_unstable();
+        redefined.dedup();
         // KerML Type::removeRedefinedFeatures has two conditions: remove a member redefined
         // by another inherited member, and remove one whose redefinition chain contains a
         // directly redefined target of an owned feature. The second condition also handles an
         // explicit redefinition that names a grandparent rather than its nearest redefiner.
         candidates.retain(|candidate| {
-            !redefined.contains(candidate)
-                && !owned_targets.contains(candidate)
-                && !self
-                    .types
-                    .specialization()
-                    .ancestors_in_scope(*candidate, types::ScopeBits::Redefinition)
-                    .any(|ancestor| owned_targets.contains(&ancestor))
+            redefined.binary_search(candidate).is_err()
+                && (owned_targets.is_empty()
+                    || !owned_targets.contains(candidate)
+                        && !self
+                            .types
+                            .specialization()
+                            .ancestors_in_scope(*candidate, types::ScopeBits::Redefinition)
+                            .any(|ancestor| owned_targets.contains(&ancestor)))
         });
         if !cyclic {
             memo.insert(declaration, candidates.clone());
