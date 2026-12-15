@@ -393,10 +393,13 @@ pub(crate) enum CrossFeature {
 /// Pilot's `getOwnedCrossSubsetting`; a second one is `validateFeatureOwnedCrossSubsetting`'s
 /// concern) and its chaining features are the canonical per-hop outcomes `member_access_paths`
 /// captured at the last segment of each `.`-separated chaining feature of its dotted reference.
-pub(crate) fn cross_feature_of(
+/// Same canonical `Feature::crossFeature` derivation, using the declaration's indexed outgoing
+/// reference IDs instead of scanning `storage.references`.
+pub(crate) fn cross_feature_of_with_outgoing(
     storage: &SemanticModelStorage,
     member_access_paths: &BTreeMap<AuthoredReferenceId, Box<[ResolutionStatus]>>,
     feature: DeclarationId,
+    outgoing: &[AuthoredReferenceId],
 ) -> Result<CrossFeature, ResolutionError> {
     let facts = storage
         .declaration_facts(feature)
@@ -404,22 +407,24 @@ pub(crate) fn cross_feature_of(
     if let Some(projection) = facts.cross_feature_projection {
         return Ok(CrossFeature::Resolved(projection.cross_feature));
     }
-    let Some((index, reference)) = storage
-        .references
-        .iter()
-        .enumerate()
-        .find(|(_, reference)| {
-            reference.source == feature
-                && reference.kind == ReferenceKind::Crosses
-                && !reference.flags.implied
-        })
-    else {
+    let Some((id, reference)) = outgoing.iter().copied().find_map(|id| {
+        let reference = storage.references.get(id.index())?;
+        (reference.kind == ReferenceKind::Crosses && !reference.flags.implied)
+            .then_some((id, reference))
+    }) else {
         return Ok(CrossFeature::Absent);
     };
+    cross_feature_from_authored_crosses(reference, id, member_access_paths)
+}
+
+fn cross_feature_from_authored_crosses(
+    reference: &crate::lower::facts::AuthoredReference,
+    id: AuthoredReferenceId,
+    member_access_paths: &BTreeMap<AuthoredReferenceId, Box<[ResolutionStatus]>>,
+) -> Result<CrossFeature, ResolutionError> {
     if !reference.flags.dotted || reference.chaining_feature_ends.len() < 2 {
         return Ok(CrossFeature::Absent);
     }
-    let id = AuthoredReferenceId(u32::try_from(index).map_err(|_| ResolutionError::Capacity)?);
     let second = member_access_paths.get(&id).and_then(|path| {
         reference
             .chaining_feature_ends
@@ -470,12 +475,29 @@ pub(crate) fn synthesize_owned_cross_feature_redefinition_subsettings(
     authored_subsettings: &BTreeSet<(DeclarationId, DeclarationId)>,
 ) -> Result<Vec<ImpliedRelationship>, ResolutionError> {
     let mut implied = Vec::new();
-    for owned in owned_cross_features(storage)? {
+    let owned = owned_cross_features(storage)?;
+    if owned.is_empty() {
+        return Ok(implied);
+    }
+    let mut first_authored_crosses: std::collections::HashMap<DeclarationId, AuthoredReferenceId> =
+        std::collections::HashMap::new();
+    for (index, reference) in storage.references.iter().enumerate() {
+        if reference.kind == ReferenceKind::Crosses && !reference.flags.implied {
+            let id =
+                AuthoredReferenceId(u32::try_from(index).map_err(|_| ResolutionError::Capacity)?);
+            first_authored_crosses.entry(reference.source).or_insert(id);
+        }
+    }
+    for owned in owned {
         let redefined_by_end = redefinitions
             .range((owned.end, DeclarationId(0))..=(owned.end, DeclarationId(u32::MAX)));
         for (_, redefined) in redefined_by_end {
+            let outgoing = first_authored_crosses
+                .get(redefined)
+                .map(std::slice::from_ref)
+                .unwrap_or(&[]);
             let CrossFeature::Resolved(cross) =
-                cross_feature_of(storage, member_access_paths, *redefined)?
+                cross_feature_of_with_outgoing(storage, member_access_paths, *redefined, outgoing)?
             else {
                 continue;
             };

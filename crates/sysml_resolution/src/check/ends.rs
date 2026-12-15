@@ -32,7 +32,7 @@ use crate::model::resolver::SemanticModel;
 use crate::model::DeclarationId;
 use crate::model::DeclarationKind;
 use crate::model::ReferenceKind;
-use crate::resolve::end_features::cross_feature_of;
+use crate::resolve::end_features::cross_feature_of_with_outgoing;
 use crate::resolve::end_features::CrossFeature;
 use crate::resolve::results::ResolutionError;
 use crate::resolve::results::ResolutionStatus;
@@ -204,8 +204,12 @@ impl<D> SemanticModel<D> {
         id: DeclarationId,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
-        let CrossFeature::Resolved(cross) =
-            cross_feature_of(&self.storage, &self.resolution.member_access_paths, id)?
+        let CrossFeature::Resolved(cross) = cross_feature_of_with_outgoing(
+            &self.storage,
+            &self.resolution.member_access_paths,
+            id,
+            self.outgoing_reference_ids(id),
+        )?
         else {
             return Ok(());
         };
@@ -225,10 +229,11 @@ impl<D> SemanticModel<D> {
         self.collect_redefined_members(id, &mut redefined);
         let mut specializes_all = Some(true);
         for redefined in redefined {
-            match cross_feature_of(
+            match cross_feature_of_with_outgoing(
                 &self.storage,
                 &self.resolution.member_access_paths,
                 redefined,
+                self.outgoing_reference_ids(redefined),
             )? {
                 CrossFeature::Resolved(general) => {
                     if self.specialization_hierarchy_is_unsettled(cross) {
