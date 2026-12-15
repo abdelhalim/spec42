@@ -547,7 +547,7 @@ impl<D> SemanticModel<D> {
         &self,
         document: DocumentIdx,
         declared: &[DeclarationId],
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         self.collect_declaration_structure(declared, diagnostics)?;
@@ -706,7 +706,7 @@ impl<D> SemanticModel<D> {
     pub(crate) fn collect_specialization_specific_not_conjugated(
         &self,
         document: DocumentIdx,
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         let conjugated = buckets.conjugated_declarations;
@@ -777,7 +777,7 @@ impl<D> SemanticModel<D> {
     pub(crate) fn collect_structural_reference_rules(
         &self,
         document: DocumentIdx,
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         let _ = document;
@@ -912,7 +912,7 @@ impl<D> SemanticModel<D> {
     pub(crate) fn collect_implied_structural_rules(
         &self,
         document: DocumentIdx,
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         let _ = document;

@@ -140,7 +140,7 @@ impl<D> SemanticModel<D> {
         &self,
         document: DocumentIdx,
         declared: &[DeclarationId],
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         self.collect_reference_kind_conformance(document, buckets, diagnostics)?;
@@ -162,7 +162,7 @@ impl<D> SemanticModel<D> {
         &self,
         document: DocumentIdx,
         declared: &[DeclarationId],
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         // A source that admits no standard library has made no claim about which library profile
@@ -372,7 +372,7 @@ impl<D> SemanticModel<D> {
     pub(crate) fn collect_implied_conformance(
         &self,
         document: DocumentIdx,
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         for &relationship in buckets.implied_relationships {
@@ -429,7 +429,7 @@ impl<D> SemanticModel<D> {
     pub(crate) fn collect_reference_kind_conformance(
         &self,
         document: DocumentIdx,
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         let _ = document;

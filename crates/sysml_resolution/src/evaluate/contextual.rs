@@ -9,8 +9,9 @@ use super::classify::{classify_authored, ExpressionEvalShape};
 use super::fold::{fold_eval_node_pending, CallTarget, EvalOperand};
 use super::EvaluationFact;
 use super::UnitBindings;
-use crate::expression::{ContextualExpressionResult, RawExpressionNodeKind, UnboundInput};
-use crate::index::resolved_expressions::ContextualEntry;
+use crate::expression::{
+    ContextualExpressionResult, ContextualExpressionRow, RawExpressionNodeKind, UnboundInput,
+};
 use crate::lower::facts::AuthoredExpression;
 use crate::lower::storage::ParsedSources;
 use crate::model::resolver::SemanticModel;
@@ -21,6 +22,8 @@ use crate::model::{
 use crate::pipeline::schedule::BuildSchedule;
 use crate::resolve::results::ResolutionError;
 use crate::{EvaluatedScalar, EvaluationFailure, EvaluationState};
+
+pub(crate) type ContextualEntry = ((DeclarationId, DeclarationId), ContextualExpressionRow);
 
 fn scalar(value: &EvaluatedScalar, identity: Option<DeclarationId>) -> EvaluatedValue {
     match value {

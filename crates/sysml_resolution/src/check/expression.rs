@@ -87,7 +87,7 @@ impl<D> SemanticModel<D> {
         &self,
         document: DocumentIdx,
         declared: &[DeclarationId],
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         self.collect_value_conformance(document, buckets, diagnostics)?;
@@ -158,7 +158,7 @@ impl<D> SemanticModel<D> {
     pub(crate) fn collect_value_conformance(
         &self,
         document: DocumentIdx,
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         for &value in buckets.feature_values {
@@ -246,7 +246,7 @@ impl<D> SemanticModel<D> {
     pub(crate) fn collect_assignment_time_variation(
         &self,
         document: DocumentIdx,
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         for &(id, reference) in buckets.references {
@@ -906,7 +906,7 @@ impl<D> SemanticModel<D> {
         &self,
         document: DocumentIdx,
         declared: &[DeclarationId],
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         use crate::lower::facts::InstantiationForm;
@@ -985,7 +985,7 @@ impl<D> SemanticModel<D> {
     pub(crate) fn collect_feature_reference_referents(
         &self,
         document: DocumentIdx,
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         let _ = document;

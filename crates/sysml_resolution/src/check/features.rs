@@ -47,7 +47,7 @@ impl<D> SemanticModel<D> {
         &self,
         document: DocumentIdx,
         declared: &[DeclarationId],
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         for id in declared.iter().copied() {
@@ -133,7 +133,7 @@ impl<D> SemanticModel<D> {
     fn collect_feature_value_overriding(
         &self,
         document: DocumentIdx,
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         use crate::index::types::ScopeBits;
@@ -186,7 +186,7 @@ impl<D> SemanticModel<D> {
     fn collect_feature_chaining_rules(
         &self,
         document: DocumentIdx,
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         use crate::model::ReferenceKind;
@@ -408,7 +408,7 @@ impl<D> SemanticModel<D> {
     fn collect_initial_feature_values(
         &self,
         document: DocumentIdx,
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         let _ = document;

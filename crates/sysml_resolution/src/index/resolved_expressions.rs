@@ -19,6 +19,7 @@ use crate::evaluate::classify::{
     classify_authored_node, is_arithmetic_operator, is_comparison_operator, is_logical_operator,
     is_unary_operator,
 };
+use crate::evaluate::contextual::ContextualEntry;
 use crate::evaluate::fold::literal_expression_value;
 pub(crate) use crate::expression::{
     ContextualExpressionResult, ContextualExpressionRow, RawExpressionNode, RawExpressionNodeKind,
@@ -77,8 +78,6 @@ pub(crate) struct ResolvedExpressionIndex {
     bodies: Box<[Option<DeclarationId>]>,
     pub(crate) contextual: ContextualExpressionRows,
 }
-
-pub(crate) type ContextualEntry = ((DeclarationId, DeclarationId), ContextualExpressionRow);
 
 /// Contextual expression rows keyed by `(context, element)`, stored as one exactly sized,
 /// key-sorted chunk per context.

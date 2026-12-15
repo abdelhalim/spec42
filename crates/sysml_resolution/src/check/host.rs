@@ -238,7 +238,7 @@ impl<D> SemanticModel<D> {
         &self,
         document: DocumentIdx,
         declared: &[DeclarationId],
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         self.collect_connection_structure(declared, diagnostics)?;
@@ -1610,7 +1610,7 @@ impl<D> SemanticModel<D> {
         &self,
         document: DocumentIdx,
         declared: &[DeclarationId],
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         for id in declared.iter().copied() {
@@ -1971,7 +1971,7 @@ impl<D> SemanticModel<D> {
     pub(crate) fn collect_inherited_value_rules(
         &self,
         document: DocumentIdx,
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         for &relationship in buckets.implied_relationships {
@@ -2283,7 +2283,7 @@ impl<D> SemanticModel<D> {
         document: DocumentIdx,
         already: usize,
         availability: sysml_contract::StandardLibraryAvailability,
-        buckets: &crate::diagnose::DocumentCheckBuckets<'_>,
+        buckets: &crate::check::DocumentCheckBuckets<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), ResolutionError> {
         if availability == sysml_contract::StandardLibraryAvailability::Available {
