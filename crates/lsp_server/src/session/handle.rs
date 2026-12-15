@@ -2664,7 +2664,8 @@ impl WorkspaceHandle {
                         if let Some(entry) = s.index.get_mut(&uri) {
                             entry.admitted_to_publication = true;
                         }
-                        s.recovery_search_symbols.retain(|symbol| symbol.uri != uri);
+                        Arc::make_mut(&mut s.recovery_search_symbols)
+                            .retain(|symbol| symbol.uri != uri);
                     }
                     if !open && !configured_library {
                         // The removed library stayed admitted solely for this editor interval.
@@ -2707,8 +2708,7 @@ impl WorkspaceHandle {
                         .get_mut(&uri)
                         .expect("stored source")
                         .open_editor(Some(version));
-                    state
-                        .recovery_search_symbols
+                    Arc::make_mut(&mut state.recovery_search_symbols)
                         .retain(|symbol| symbol.uri != uri);
                 }
                 state.semantic_revision = state.semantic_revision.wrapping_add(1);
