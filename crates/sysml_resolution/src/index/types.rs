@@ -602,11 +602,17 @@ impl TypeIndex {
                     .collect::<std::collections::BTreeSet<_>>(),
             );
         }
+        let mut chained = Vec::new();
+        for index in 0..count {
+            let source = DeclarationId::from_index(index).map_err(|_| ResolutionError::Capacity)?;
+            if !chaining.row(source).is_empty() {
+                chained.push(source);
+            }
+        }
         for _ in 0..count {
-            let mut next = featuring_rows.clone();
-            for (index, next_row) in next.iter_mut().enumerate() {
-                let source =
-                    DeclarationId::from_index(index).map_err(|_| ResolutionError::Capacity)?;
+            let mut updates = Vec::new();
+            for source in chained.iter().copied() {
+                let mut next_row = featuring_rows[source.index()].clone();
                 for (target, _) in chaining.row(source) {
                     let Some(target_row) = featuring_rows.get(target.index()) else {
                         return Err(ResolutionError::InvalidStorage);
@@ -617,11 +623,16 @@ impl TypeIndex {
                             .map(|(featuring, _)| (*featuring, FactProvenance::Implied)),
                     );
                 }
+                if next_row != featuring_rows[source.index()] {
+                    updates.push((source, next_row));
+                }
             }
-            if next == featuring_rows {
+            if updates.is_empty() {
                 break;
             }
-            featuring_rows = next;
+            for (source, next_row) in updates {
+                featuring_rows[source.index()] = next_row;
+            }
         }
         let mut featuring = Vec::new();
         for (index, targets) in featuring_rows.into_iter().enumerate() {
