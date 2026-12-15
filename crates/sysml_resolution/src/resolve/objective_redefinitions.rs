@@ -18,7 +18,7 @@ use crate::model::element_kind::element_kind;
 use crate::model::DeclarationId;
 use crate::model::DeclarationKind;
 use crate::model::ReferenceKind;
-use crate::resolve::inherited_members::derive_inherited_members;
+use crate::resolve::inherited_members::derive_inherited_members_reachable;
 use crate::resolve::inherited_members::InheritedMember;
 use crate::resolve::inherited_members::OwnedMembers;
 use crate::resolve::results::ImpliedRelationship;
@@ -52,10 +52,11 @@ pub(crate) fn is_case_usage(kind: DeclarationKind) -> bool {
 /// A case's `objectiveRequirement`, as far as this publication settles it.
 pub(crate) type ObjectiveRequirement = InheritedMember;
 
-/// Every declaration's `objectiveRequirement`, indexed by declaration.
+/// The `objectiveRequirement` of every direct supertype of an objective's owning Type, indexed by
+/// declaration; other entries are `Absent` and must not be read.
 ///
 /// A declaration's owned objective is its `ObjectiveRequirement` member; the rest is the shared
-/// [`derive_inherited_members`] derivation.
+/// [`crate::resolve::inherited_members::derive_inherited_members`] derivation.
 pub(crate) fn derive_objective_requirements<F>(
     storage: &SemanticModelStorage,
     generals: F,
@@ -65,6 +66,7 @@ where
     F: Fn(DeclarationId) -> Vec<DeclarationId>,
 {
     let mut owned = OwnedMembers::new(storage.declarations.len());
+    let mut roots = Vec::new();
     for (index, declaration) in storage.declarations.iter().enumerate() {
         if declaration.kind != DeclarationKind::ObjectiveRequirement {
             continue;
@@ -74,8 +76,9 @@ where
         };
         let objective = DeclarationId::from_index(index).map_err(|_| ResolutionError::Capacity)?;
         owned.insert(owner, objective)?;
+        roots.extend(generals(owner));
     }
-    derive_inherited_members(&owned, generals, authored)
+    derive_inherited_members_reachable(&owned, generals, authored, roots)
 }
 
 /// What one objective must redefine for one direct supertype of its owning Type.

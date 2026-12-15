@@ -121,6 +121,48 @@ pub(crate) fn derive_inherited_members_from<F>(
 where
     F: Fn(DeclarationId) -> Vec<DeclarationId>,
 {
+    derive_reached_members(owned_members, generals, authored, roots).map(|(members, _)| members)
+}
+
+/// [`derive_inherited_members`] for `roots` and the supertypes they reach; other entries stay
+/// `Absent` and must not be read.
+///
+/// Without a specialization cycle among the reached declarations every entry is fixed by its
+/// supertypes' entries alone, so it equals the full derivation's. A cycle makes entries depend on
+/// the order the full derivation enters it, so that case derives every entry in full.
+pub(crate) fn derive_inherited_members_reachable<F>(
+    owned_members: &OwnedMembers,
+    generals: F,
+    authored: &BTreeSet<(DeclarationId, DeclarationId)>,
+    roots: impl IntoIterator<Item = DeclarationId>,
+) -> Result<Vec<InheritedMember>, ResolutionError>
+where
+    F: Fn(DeclarationId) -> Vec<DeclarationId>,
+{
+    let mut roots = roots
+        .into_iter()
+        .map(DeclarationId::index)
+        .collect::<Vec<_>>();
+    roots.sort_unstable();
+    roots.dedup();
+    let (members, cyclic) = derive_reached_members(owned_members, &generals, authored, roots)?;
+    if cyclic {
+        return derive_inherited_members(owned_members, generals, authored);
+    }
+    Ok(members)
+}
+
+/// The members reached from `roots`, and whether a supertype was found still being derived (a
+/// specialization cycle).
+fn derive_reached_members<F>(
+    owned_members: &OwnedMembers,
+    generals: F,
+    authored: &BTreeSet<(DeclarationId, DeclarationId)>,
+    roots: impl IntoIterator<Item = usize>,
+) -> Result<(Vec<InheritedMember>, bool), ResolutionError>
+where
+    F: Fn(DeclarationId) -> Vec<DeclarationId>,
+{
     const UNVISITED: u8 = 0;
     const IN_PROGRESS: u8 = 1;
     const DONE: u8 = 2;
@@ -133,6 +175,7 @@ where
     let mut redefines: std::collections::BTreeMap<DeclarationId, BTreeSet<DeclarationId>> =
         std::collections::BTreeMap::new();
     let mut stack = Vec::new();
+    let mut cyclic = false;
     for root in roots {
         if state.get(root) != Some(&UNVISITED) {
             continue;
@@ -154,6 +197,9 @@ where
                 }
                 continue;
             }
+            cyclic |= generals(declaration)
+                .into_iter()
+                .any(|general| state.get(general.index()) == Some(&IN_PROGRESS));
             members[node] = if owned_twice[node] {
                 // A validation rule reports this (validateCaseDefinitionOnlyOneObjective,
                 // validateFunctionResultParameterMembership, ...); which one plays the role is
@@ -224,5 +270,5 @@ where
             state[node] = DONE;
         }
     }
-    Ok(members)
+    Ok((members, cyclic))
 }

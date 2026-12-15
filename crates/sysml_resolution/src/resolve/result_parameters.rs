@@ -19,7 +19,7 @@ use crate::model::element_kind::membership_role_with_trigger;
 use crate::model::DeclarationId;
 use crate::model::DeclarationKind;
 use crate::model::ReferenceKind;
-use crate::resolve::inherited_members::derive_inherited_members;
+use crate::resolve::inherited_members::derive_inherited_members_reachable;
 use crate::resolve::inherited_members::InheritedMember;
 use crate::resolve::inherited_members::OwnedMembers;
 use crate::resolve::results::ImpliedRelationship;
@@ -94,13 +94,19 @@ where
     F: Fn(DeclarationId) -> Vec<DeclarationId>,
 {
     let owned = owned_result_parameters(storage)?;
-    let results = derive_inherited_members(&owned, &generals, authored)?;
     let is_function_or_expression_declaration = |declaration: DeclarationId| {
         storage
             .declaration(declaration)
             .map(|declaration| is_function_or_expression(declaration.kind))
             .ok_or(ResolutionError::InvalidStorage)
     };
+    let mut roots = Vec::new();
+    for (owner, _) in owned.iter() {
+        if is_function_or_expression_declaration(owner)? {
+            roots.extend(generals(owner));
+        }
+    }
+    let results = derive_inherited_members_reachable(&owned, &generals, authored, roots)?;
     let mut obligations = Vec::new();
     for (owner, result) in owned.iter() {
         if !is_function_or_expression_declaration(owner)? {

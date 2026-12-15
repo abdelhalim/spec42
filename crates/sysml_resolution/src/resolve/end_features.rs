@@ -154,14 +154,16 @@ where
 {
     derive_positional_features(
         count,
-        |declaration| {
-            owned_ends_of(owned, declaration)
-                .iter()
-                .map(|record| record.end)
-                .collect()
-        },
+        |declaration| owned_end_row(owned, declaration),
         generals,
     )
+}
+
+fn owned_end_row(owned: &[OwnedEndRecord], owner: DeclarationId) -> Vec<OwnedEndFeature> {
+    owned_ends_of(owned, owner)
+        .iter()
+        .map(|record| record.end)
+        .collect()
 }
 
 /// Derives, for every declaration, an ordered positional Feature collection of a Type -- KerML
@@ -188,6 +190,57 @@ where
     F: Fn(DeclarationId) -> I,
     I: DoubleEndedIterator<Item = DeclarationId>,
 {
+    derive_positional_rows(count, 0..count, owned, generals).map(|(rows, _)| rows)
+}
+
+/// The [`derive_positional_features`] rows of `roots` and every declaration they reach through
+/// `generals`; other rows are left empty.
+///
+/// Without a specialization cycle among the reached declarations every row is fixed by its
+/// supertypes' rows alone, so it equals the full derivation's row. A cycle makes rows depend on
+/// the order the full derivation enters it, so that case derives every row in full.
+pub(crate) fn derive_positional_features_reachable<T, O, F, I>(
+    count: usize,
+    roots: impl IntoIterator<Item = DeclarationId>,
+    owned: O,
+    generals: F,
+) -> Result<Vec<Vec<T>>, ResolutionError>
+where
+    T: Copy + PartialEq,
+    O: Fn(DeclarationId) -> Vec<T>,
+    F: Fn(DeclarationId) -> I,
+    I: DoubleEndedIterator<Item = DeclarationId>,
+{
+    let mut roots = roots
+        .into_iter()
+        .map(DeclarationId::index)
+        .collect::<Vec<_>>();
+    if roots.iter().any(|root| *root >= count) {
+        return Err(ResolutionError::InvalidStorage);
+    }
+    roots.sort_unstable();
+    roots.dedup();
+    let (rows, cyclic) = derive_positional_rows(count, roots, &owned, &generals)?;
+    if cyclic {
+        return derive_positional_features(count, owned, generals);
+    }
+    Ok(rows)
+}
+
+/// The positional rows reached from `roots`, and whether a supertype was found still being
+/// derived (a specialization cycle).
+fn derive_positional_rows<T, O, F, I>(
+    count: usize,
+    roots: impl IntoIterator<Item = usize>,
+    owned: O,
+    generals: F,
+) -> Result<(Vec<Vec<T>>, bool), ResolutionError>
+where
+    T: Copy + PartialEq,
+    O: Fn(DeclarationId) -> Vec<T>,
+    F: Fn(DeclarationId) -> I,
+    I: DoubleEndedIterator<Item = DeclarationId>,
+{
     const UNVISITED: u8 = 0;
     const IN_PROGRESS: u8 = 1;
     const DONE: u8 = 2;
@@ -196,7 +249,8 @@ where
     // The members each row's members directly or transitively redefine positionally.
     let mut redefined: Vec<Vec<T>> = (0..count).map(|_| Vec::new()).collect();
     let mut stack = Vec::new();
-    for root in 0..count {
+    let mut cyclic = false;
+    for root in roots {
         if state[root] != UNVISITED {
             continue;
         }
@@ -223,6 +277,7 @@ where
             let mut candidates: Vec<T> = Vec::new();
             for general in generals(declaration) {
                 if state.get(general.index()) != Some(&DONE) {
+                    cyclic |= state.get(general.index()) == Some(&IN_PROGRESS);
                     continue;
                 }
                 let inherited = rows
@@ -251,7 +306,7 @@ where
             state[node] = DONE;
         }
     }
-    Ok(rows)
+    Ok((rows, cyclic))
 }
 
 /// One `checkFeatureEndRedefinition` obligation: the owned end at `position` of `owner` must
@@ -330,9 +385,14 @@ pub(crate) fn synthesize_positional_end_redefinitions(
             .iter()
             .copied()
     };
-    let end_features = derive_end_features(count, owned, generals_of)?;
     let mut owners = owned.iter().map(|record| record.owner).collect::<Vec<_>>();
     owners.dedup();
+    let end_features = derive_positional_features_reachable(
+        count,
+        owners.iter().copied().flat_map(generals_of),
+        |declaration| owned_end_row(owned, declaration),
+        generals_of,
+    )?;
     let mut implied = Vec::new();
     for owner in owners {
         for obligation in positional_end_obligations(

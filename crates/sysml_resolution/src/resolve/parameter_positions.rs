@@ -25,7 +25,7 @@ use crate::model::DeclarationId;
 use crate::model::DeclarationKind;
 use crate::model::MembershipKind;
 use crate::model::ReferenceKind;
-use crate::resolve::end_features::derive_positional_features;
+use crate::resolve::end_features::derive_positional_features_reachable;
 use crate::resolve::end_features::ordered_direct_generals;
 use crate::resolve::result_parameters::owned_result_parameters;
 use crate::resolve::results::ImpliedRelationship;
@@ -147,8 +147,18 @@ where
     F: Fn(DeclarationId) -> Vec<DeclarationId>,
 {
     let owned = owned_parameters(storage)?;
-    let rows = derive_positional_features(
+    let roots = owned
+        .iter()
+        .enumerate()
+        .filter(|(_, parameters)| !parameters.is_empty())
+        .map(|(index, _)| DeclarationId::from_index(index).map_err(|_| ResolutionError::Capacity))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flat_map(&generals)
+        .collect::<Vec<_>>();
+    let rows = derive_positional_features_reachable(
         storage.declarations.len(),
+        roots,
         |declaration| owned.get(declaration.index()).cloned().unwrap_or_default(),
         |declaration| generals(declaration).into_iter(),
     )?;
