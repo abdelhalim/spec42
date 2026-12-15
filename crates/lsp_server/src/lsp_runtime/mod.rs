@@ -615,7 +615,9 @@ impl LanguageServer for Backend {
         &self,
         params: SemanticTokensParams,
     ) -> Result<Option<SemanticTokensResult>> {
-        let state = self.state_for_uri(&params.text_document.uri)?;
+        // Highlighting reads only the editor text and its parse, so it must keep answering while
+        // a rebuild is pending; refusing would leave newly scrolled-in text unhighlighted.
+        let state = self.source_state_for_uri(&params.text_document.uri)?;
         let cfg = self
             .runtime_config
             .get()
@@ -642,7 +644,7 @@ impl LanguageServer for Backend {
         &self,
         params: SemanticTokensRangeParams,
     ) -> Result<Option<SemanticTokensRangeResult>> {
-        let state = self.state_for_uri(&params.text_document.uri)?;
+        let state = self.source_state_for_uri(&params.text_document.uri)?;
         let cfg = self
             .runtime_config
             .get()

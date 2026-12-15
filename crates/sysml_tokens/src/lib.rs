@@ -39,15 +39,70 @@ pub fn legend_token_types() -> &'static [&'static str] {
     ]
 }
 
+/// The AST ranges covering one line, maintained by sweeping lines in ascending order.
+///
+/// `candidates` yields range indices in ascending order, so callers that keep the first of
+/// equally good matches see the same winner as a scan over every range.
+struct LineSweep<'a> {
+    ranges: &'a [(SourceRange, u32)],
+    by_start_line: Vec<usize>,
+    next: usize,
+    line: Option<u32>,
+    active: Vec<usize>,
+}
+
+impl<'a> LineSweep<'a> {
+    fn new(ranges: &'a [(SourceRange, u32)]) -> Self {
+        let mut by_start_line: Vec<usize> = (0..ranges.len()).collect();
+        by_start_line.sort_by_key(|&index| ranges[index].0.start_line);
+        Self {
+            ranges,
+            by_start_line,
+            next: 0,
+            line: None,
+            active: Vec::new(),
+        }
+    }
+
+    fn candidates(&mut self, line: u32) -> &[usize] {
+        if self.line == Some(line) {
+            return &self.active;
+        }
+        if self.line.is_some_and(|previous| line < previous) {
+            self.next = 0;
+            self.active.clear();
+        }
+        let mut added = false;
+        while let Some(&index) = self.by_start_line.get(self.next) {
+            if self.ranges[index].0.start_line > line {
+                break;
+            }
+            self.active.push(index);
+            self.next += 1;
+            added = true;
+        }
+        let ranges = self.ranges;
+        self.active
+            .retain(|&index| ranges[index].0.end_line >= line);
+        if added {
+            self.active.sort_unstable();
+        }
+        self.line = Some(line);
+        &self.active
+    }
+}
+
 fn token_ast_type(
     line: u32,
     start_char: u32,
     length: u32,
     ast_ranges: &[(SourceRange, u32)],
+    candidates: &[usize],
 ) -> Option<(u32, usize)> {
     let end_char = start_char + length;
     let mut best: Option<(u32, usize, u32)> = None;
-    for (i, (r, token_type)) in ast_ranges.iter().enumerate() {
+    for &i in candidates {
+        let (r, token_type) = &ast_ranges[i];
         if line >= r.start_line && line <= r.end_line {
             let range_start = if line == r.start_line {
                 r.start_character
@@ -144,13 +199,17 @@ fn apply_ast_semantic_ranges(
             }
         }
     }
+    let mut sweep = LineSweep::new(ast_ranges);
     for (line, start, len, type_idx) in tokens.iter_mut() {
         let can_override = *type_idx == TYPE_VARIABLE
             || *type_idx == TYPE_NAMESPACE
             || *type_idx == TYPE_KEYWORD
             || *type_idx == TYPE_TYPE;
         if can_override {
-            if let Some((ast_type, range_idx)) = token_ast_type(*line, *start, *len, ast_ranges) {
+            let candidates = sweep.candidates(*line);
+            if let Some((ast_type, range_idx)) =
+                token_ast_type(*line, *start, *len, ast_ranges, candidates)
+            {
                 if *type_idx == TYPE_TYPE && ast_type == TYPE_PROPERTY {
                     continue;
                 }
@@ -367,8 +426,13 @@ pub fn semantic_tokens_range_debug(
 
     let mut log_lines = Vec::new();
     if let Some(ranges) = ast_ranges {
+        let in_window: Vec<_> = ranges
+            .iter()
+            .filter(|(range, _)| range.start_line <= line_end && range.end_line >= start_line)
+            .cloned()
+            .collect();
         let log_out = debug.then_some(&mut log_lines);
-        apply_ast_semantic_ranges(&mut all_tokens, ranges, &lines, log_out);
+        apply_ast_semantic_ranges(&mut all_tokens, &in_window, &lines, log_out);
     }
 
     (
@@ -432,6 +496,51 @@ mod tests {
             }
         }
         assert!(saw_position, "expected to tokenize 'position'");
+    }
+
+    #[test]
+    fn line_sweep_candidates_match_a_full_scan_in_either_direction() {
+        // Deterministic overlapping, nested, and multi-line ranges.
+        let mut seed = 0x9e37_79b9_u32;
+        let mut next = move |bound: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) % bound
+        };
+        let ranges: Vec<(SourceRange, u32)> = (0..200)
+            .map(|index| {
+                let start_line = next(40);
+                let end_line = start_line + next(6);
+                let start_character = next(30);
+                let end_character = if end_line == start_line {
+                    start_character + 1 + next(20)
+                } else {
+                    next(30)
+                };
+                (
+                    SourceRange {
+                        start_line,
+                        start_character,
+                        end_line,
+                        end_character,
+                    },
+                    index % 7,
+                )
+            })
+            .collect();
+        let all: Vec<usize> = (0..ranges.len()).collect();
+        // Ascending sweep, then a descending sweep that forces the sweep to reset.
+        let lines: Vec<u32> = (0..50).chain((0..50).rev()).collect();
+        let mut sweep = LineSweep::new(&ranges);
+        for line in lines {
+            for start in 0..35 {
+                for length in 1..4 {
+                    let expected = token_ast_type(line, start, length, &ranges, &all);
+                    let actual =
+                        token_ast_type(line, start, length, &ranges, sweep.candidates(line));
+                    assert_eq!(actual, expected, "line {line}, token {start}+{length}");
+                }
+            }
+        }
     }
 
     #[test]
