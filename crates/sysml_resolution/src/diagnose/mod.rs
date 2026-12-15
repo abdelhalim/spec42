@@ -26,6 +26,31 @@ use sysml_v2_parser::ParsedDocument;
 /// The note attached to the non-public member a qualified name failed to reach.
 const RELATED_HIDDEN_MEMBER: &str = "Non-public member the qualified name names.";
 
+/// Pre-bucketed per-document slices and corpus-wide lookup tables built once at the
+/// diagnostic barrier so individual conformance rules never re-scan whole storage collections
+/// once per reported document.
+pub(crate) struct DocumentCheckBuckets<'a> {
+    pub(crate) references: &'a [(
+        AuthoredReferenceId,
+        &'a crate::lower::facts::AuthoredReference,
+    )],
+    pub(crate) feature_ref_operands: &'a [(
+        AuthoredReferenceId,
+        &'a crate::lower::facts::AuthoredReference,
+    )],
+    pub(crate) feature_values: &'a [&'a crate::lower::facts::FeatureValueRecord],
+    pub(crate) implied_relationships: &'a [&'a crate::resolve::results::ImpliedRelationship],
+    pub(crate) documentation: &'a [&'a crate::lower::facts::DocumentationRecord],
+    pub(crate) variant_members: &'a [bool],
+    pub(crate) conjugated_declarations: &'a std::collections::BTreeSet<crate::model::DeclarationId>,
+    pub(crate) valuations_by_declaration: &'a std::collections::BTreeMap<
+        crate::model::DeclarationId,
+        &'a crate::lower::facts::FeatureValueRecord,
+    >,
+    pub(crate) named_arg_parameters:
+        &'a std::collections::BTreeMap<crate::model::DeclarationId, AuthoredReferenceId>,
+}
+
 impl<D> SemanticModel<D> {
     /// One diagnostic derivation for reporting and source-linked projections, including libraries
     /// omitted from the reporting scope. Its public view carries handles and static code vocabulary.
@@ -110,6 +135,95 @@ impl<D> SemanticModel<D> {
         // derived, and the reason a library's own documents could not be.
         let declarations_by_document = self.declarations_by_document()?;
         let duplicate_root_packages = self.duplicate_root_packages()?;
+        let mut unsupported_by_document = vec![Vec::new(); self.storage.documents.len()];
+        for record in &self.storage.unsupported {
+            unsupported_by_document
+                .get_mut(record.document.index())
+                .ok_or(ResolutionError::InvalidStorage)?
+                .push(record);
+        }
+        let mut references_by_document = vec![Vec::new(); self.storage.documents.len()];
+        let mut feature_ref_operands_by_document = vec![Vec::new(); self.storage.documents.len()];
+        let mut conjugated_declarations = std::collections::BTreeSet::new();
+        let mut named_arg_parameters = std::collections::BTreeMap::new();
+        for (index, reference) in self.storage.references.iter().enumerate() {
+            let source = self
+                .storage
+                .declaration(reference.source)
+                .ok_or(ResolutionError::InvalidStorage)?;
+            let reference_id =
+                AuthoredReferenceId::from_index(index).map_err(|_| ResolutionError::Capacity)?;
+            references_by_document
+                .get_mut(source.document.index())
+                .ok_or(ResolutionError::InvalidStorage)?
+                .push((reference_id, reference));
+            if reference.kind == ReferenceKind::ExpressionOperand
+                && reference.flags.operand_role
+                    == Some(crate::lower::facts::ExpressionOperandRole::FeatureReference)
+            {
+                feature_ref_operands_by_document
+                    .get_mut(reference.target.document.index())
+                    .ok_or(ResolutionError::InvalidStorage)?
+                    .push((reference_id, reference));
+            }
+            if reference.kind == ReferenceKind::Conjugation
+                && matches!(
+                    self.resolution.outcome(reference_id),
+                    Some(ResolutionStatus::Resolved(_))
+                )
+            {
+                conjugated_declarations.insert(reference.source);
+            }
+            if reference.kind == ReferenceKind::Redefinition
+                && crate::resolve::root_narrowing(reference).is_some()
+            {
+                named_arg_parameters.insert(reference.source, reference_id);
+            }
+        }
+        conjugated_declarations.extend(
+            self.resolution
+                .authored_relationships
+                .iter()
+                .filter(|relationship| relationship.kind == ReferenceKind::Conjugation)
+                .map(|relationship| relationship.source),
+        );
+        let mut feature_values_by_document = vec![Vec::new(); self.storage.documents.len()];
+        let mut valuations_by_declaration = std::collections::BTreeMap::new();
+        for value in &self.storage.feature_values {
+            let declaration = self
+                .storage
+                .declaration(value.declaration)
+                .ok_or(ResolutionError::InvalidStorage)?;
+            feature_values_by_document
+                .get_mut(declaration.document.index())
+                .ok_or(ResolutionError::InvalidStorage)?
+                .push(value);
+            valuations_by_declaration.insert(value.declaration, value);
+        }
+        let mut implied_relationships_by_document = vec![Vec::new(); self.storage.documents.len()];
+        for relationship in &self.resolution.implied_relationships {
+            let source = self
+                .storage
+                .declaration(relationship.source)
+                .ok_or(ResolutionError::InvalidStorage)?;
+            implied_relationships_by_document
+                .get_mut(source.document.index())
+                .ok_or(ResolutionError::InvalidStorage)?
+                .push(relationship);
+        }
+        let mut documentation_by_document = vec![Vec::new(); self.storage.documents.len()];
+        for record in &self.storage.documentation {
+            let declaration = self
+                .storage
+                .declaration(record.element)
+                .ok_or(ResolutionError::InvalidStorage)?;
+            documentation_by_document
+                .get_mut(declaration.document.index())
+                .ok_or(ResolutionError::InvalidStorage)?
+                .push(record);
+        }
+        let variant_members =
+            crate::resolve::usage_composition::variant_member_flags(&self.storage)?;
         for document_index in self.reported_document_indices(reported) {
             let document_id = DocumentIdx(document_index as u32);
             // Preserve the source context of failures from every descendant diagnostic check.
@@ -152,11 +266,10 @@ impl<D> SemanticModel<D> {
                     });
                 }
 
-                for record in self
-                    .storage
-                    .unsupported
-                    .iter()
-                    .filter(|record| record.document == document_id)
+                for record in unsupported_by_document
+                    .get(document_index)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
                 {
                     let construct = self.unsupported_construct_fact(record)?;
                     let code = construct.code;
@@ -175,16 +288,15 @@ impl<D> SemanticModel<D> {
                     });
                 }
 
-                for (index, reference) in self.storage.references.iter().enumerate() {
+                for &(reference_id, reference) in references_by_document
+                    .get(document_index)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+                {
                     let source = self
                         .storage
                         .declaration(reference.source)
                         .ok_or(ResolutionError::InvalidStorage)?;
-                    if source.document != document_id {
-                        continue;
-                    }
-                    let reference_id = AuthoredReferenceId::from_index(index)
-                        .map_err(|_| ResolutionError::Capacity)?;
                     let status = self
                         .resolution
                         .outcome(reference_id)
@@ -272,9 +384,45 @@ impl<D> SemanticModel<D> {
                     .get(document_index)
                     .map(Vec::as_slice)
                     .unwrap_or_default();
-                self.collect_conformance(document_id, declared, &mut diagnostics)?;
-                self.collect_structural_conformance(document_id, declared, &mut diagnostics)?;
-                self.collect_expression_conformance(document_id, declared, &mut diagnostics)?;
+                let buckets = DocumentCheckBuckets {
+                    references: references_by_document
+                        .get(document_index)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                    feature_ref_operands: feature_ref_operands_by_document
+                        .get(document_index)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                    feature_values: feature_values_by_document
+                        .get(document_index)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                    implied_relationships: implied_relationships_by_document
+                        .get(document_index)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                    documentation: documentation_by_document
+                        .get(document_index)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                    variant_members: &variant_members,
+                    conjugated_declarations: &conjugated_declarations,
+                    valuations_by_declaration: &valuations_by_declaration,
+                    named_arg_parameters: &named_arg_parameters,
+                };
+                self.collect_conformance(document_id, declared, &buckets, &mut diagnostics)?;
+                self.collect_structural_conformance(
+                    document_id,
+                    declared,
+                    &buckets,
+                    &mut diagnostics,
+                )?;
+                self.collect_expression_conformance(
+                    document_id,
+                    declared,
+                    &buckets,
+                    &mut diagnostics,
+                )?;
                 let namespace_started = std::time::Instant::now();
                 Self::collect_namespace_identity(
                     &mut inherited_members,
@@ -296,11 +444,12 @@ impl<D> SemanticModel<D> {
                         diagnostics.push(diagnostic);
                     }
                 }
-                self.collect_host_conformance(document_id, declared, &mut diagnostics)?;
+                self.collect_host_conformance(document_id, declared, &buckets, &mut diagnostics)?;
                 self.collect_library_context(
                     document_id,
                     first,
                     standard_library_availability,
+                    &buckets,
                     &mut diagnostics,
                 )?;
 
