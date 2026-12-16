@@ -161,11 +161,53 @@ struct CachedLibraryStratum {
     stratum: Arc<LibraryStratum>,
 }
 
+/// A stratum build started by [`PublicationAuthority::prewarm_library`] and not yet settled.
+///
+/// The outcome is `Some(Some(stratum))` once built and cached, or `Some(None)` when the build
+/// failed or panicked; a waiter then builds the stratum itself and so reports the canonical error.
+#[derive(Debug)]
+struct PendingStratum {
+    key: LibraryStratumKey,
+    outcome: Mutex<Option<Option<Arc<LibraryStratum>>>>,
+    settled: std::sync::Condvar,
+}
+
+/// Settles a pending stratum on every exit path, including a panic inside the build.
+struct PendingSettlement<'a> {
+    authority: &'a PublicationAuthority,
+    pending: Arc<PendingStratum>,
+    stratum: Option<Arc<LibraryStratum>>,
+}
+
+impl Drop for PendingSettlement<'_> {
+    fn drop(&mut self) {
+        *self
+            .pending
+            .outcome
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(self.stratum.take());
+        self.pending.settled.notify_all();
+        let mut current = self
+            .authority
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if current
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(pending, &self.pending))
+        {
+            *current = None;
+        }
+    }
+}
+
 /// One build/cache authority shared by every publication in a host process.
 #[derive(Debug)]
 pub struct PublicationAuthority {
     syntax: Arc<SyntaxAuthority>,
     library: Mutex<Option<CachedLibraryStratum>>,
+    /// At most one in-flight prewarm; a publication needing the same key waits for it.
+    pending: Mutex<Option<Arc<PendingStratum>>>,
     /// Phase 2's memo: one lowering product per admitted document, keyed by content digest at
     /// every provenance rather than only at the library boundary. Owned here so it is reached
     /// only through this handle, and so its lifetime is the host session's.
@@ -177,6 +219,7 @@ impl PublicationAuthority {
         Self {
             syntax,
             library: Mutex::new(None),
+            pending: Mutex::new(None),
             lowering: Arc::new(LoweringMemo::new()),
         }
     }
@@ -370,17 +413,112 @@ impl PublicationAuthority {
     ) -> Result<Arc<LibraryStratum>, PublicationBuildFailure> {
         checkpoint(cancellation, crate::ConstructionPhase::LibrarySeed)?;
         let key = library_key(libraries.iter().map(|(document, _)| *document));
-        {
-            let cached = self
-                .library
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(entry) = cached.as_ref() {
-                if entry.key == key {
-                    return Ok(Arc::clone(&entry.stratum));
-                }
+        if let Some(stratum) = self.cached_stratum(&key) {
+            return Ok(stratum);
+        }
+        if let Some(stratum) = self.await_pending(&key, cancellation)? {
+            return Ok(stratum);
+        }
+        self.build_stratum(libraries, key, cancellation)
+    }
+
+    fn cached_stratum(&self, key: &LibraryStratumKey) -> Option<Arc<LibraryStratum>> {
+        self.library
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|entry| entry.key == *key)
+            .map(|entry| Arc::clone(&entry.stratum))
+    }
+
+    /// Waits for an in-flight prewarm of exactly `key`. `None` means there is none, it failed,
+    /// or this thread is a Rayon worker, which must not block on a build that needs the pool.
+    fn await_pending(
+        &self,
+        key: &LibraryStratumKey,
+        cancellation: Option<&BuildCancellation>,
+    ) -> Result<Option<Arc<LibraryStratum>>, PublicationBuildFailure> {
+        if rayon::current_thread_index().is_some() {
+            return Ok(None);
+        }
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|pending| pending.key == *key)
+            .map(Arc::clone);
+        let Some(pending) = pending else {
+            return Ok(None);
+        };
+        let mut outcome = pending
+            .outcome
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if let Some(stratum) = outcome.as_ref() {
+                return Ok(stratum.clone());
+            }
+            outcome = pending
+                .settled
+                .wait_timeout(outcome, std::time::Duration::from_millis(20))
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+            if outcome.is_none() {
+                drop(outcome);
+                checkpoint(cancellation, crate::ConstructionPhase::LibrarySeed)?;
+                outcome = pending
+                    .outcome
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         }
+    }
+
+    /// Builds and caches the stratum the library documents among `documents` select, ahead of
+    /// the first publication that needs it, so a host can overlap it with workspace discovery.
+    ///
+    /// A pure cache warm: the stratum is keyed by the same complete identity a publication
+    /// computes, so a publication admitting other library documents misses and builds its own.
+    /// A publication needing this key while the warm is in flight waits for it instead of
+    /// building a duplicate. Returns whether this call built a stratum.
+    pub fn prewarm_library(&self, documents: &[SourceDocument]) -> bool {
+        let libraries = library_inputs(documents);
+        if libraries.is_empty() {
+            return false;
+        }
+        let key = library_key(libraries.iter().map(|(document, _)| *document));
+        let pending = {
+            let mut current = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if current.is_some() || self.cached_stratum(&key).is_some() {
+                return false;
+            }
+            let pending = Arc::new(PendingStratum {
+                key,
+                outcome: Mutex::new(None),
+                settled: std::sync::Condvar::new(),
+            });
+            *current = Some(Arc::clone(&pending));
+            pending
+        };
+        let mut settlement = PendingSettlement {
+            authority: self,
+            pending,
+            stratum: None,
+        };
+        settlement.stratum = self.build_stratum(&libraries, key, None).ok();
+        settlement.stratum.is_some()
+    }
+
+    fn build_stratum(
+        &self,
+        libraries: &[(&SourceDocument, SourceInput)],
+        key: LibraryStratumKey,
+        cancellation: Option<&BuildCancellation>,
+    ) -> Result<Arc<LibraryStratum>, PublicationBuildFailure> {
         // Construction can run nested Rayon jobs, which may steal another publication request
         // from the same pool. Holding this cache lock would let that request wait on itself.
         // Concurrent misses may build the same immutable stratum; reconcile only after building.
@@ -425,6 +563,22 @@ fn checkpoint(
             PublicationBuildFailure::from_build_failure(PublicationFailureStage::Cancelled, error)
         })
     })
+}
+
+/// The library documents among `documents`, in the URI order a publication admits them.
+fn library_inputs(documents: &[SourceDocument]) -> Vec<(&SourceDocument, SourceInput)> {
+    let mut libraries = documents
+        .iter()
+        .filter(|document| document.kind().is_library() && !document.uri().as_str().is_empty())
+        .map(|document| {
+            (
+                document,
+                SourceInput::pending(document.uri().as_str(), document.clone()),
+            )
+        })
+        .collect::<Vec<_>>();
+    libraries.sort_unstable_by(|left, right| left.0.uri().as_str().cmp(right.0.uri().as_str()));
+    libraries
 }
 
 /// The stratum identity: every library document's URI, provenance, and content digest, in URI
@@ -549,6 +703,79 @@ mod tests {
             .clone();
 
         assert_ne!(ordered.source_digest(), reordered.source_digest());
+    }
+
+    #[test]
+    fn prewarmed_library_is_the_stratum_the_next_publication_reuses() {
+        let authority = authority();
+        let library = document(
+            "memory://library/lib.sysml",
+            "standard library package Lib { part def Wheel; }",
+            SourceKind::StandardLibrary,
+        );
+        let workspace = document(
+            "memory://workspace/model.sysml",
+            "package W { part w : Lib::Wheel; }",
+            SourceKind::Workspace,
+        );
+        assert!(!authority.prewarm_library(std::slice::from_ref(&workspace)));
+        assert!(authority.library.lock().unwrap().is_none());
+
+        assert!(authority.prewarm_library(&[workspace.clone(), library.clone()]));
+        assert!(authority.pending.lock().unwrap().is_none());
+        let stratum = |authority: &PublicationAuthority| {
+            Arc::clone(&authority.library.lock().unwrap().as_ref().unwrap().stratum)
+        };
+        let warmed = stratum(&authority);
+        assert!(!authority.prewarm_library(std::slice::from_ref(&library)));
+
+        let identity = authority
+            .prepare(&[library.clone(), workspace.clone()], [])
+            .unwrap()
+            .identity()
+            .clone();
+        assert!(Arc::ptr_eq(&warmed, &stratum(&authority)));
+        let cold = PublicationAuthority::new(Arc::new(SyntaxAuthority::new()))
+            .prepare(&[library, workspace], [])
+            .unwrap()
+            .identity()
+            .clone();
+        assert_eq!(identity.model_digest(), cold.model_digest());
+    }
+
+    #[test]
+    fn a_publication_waits_for_an_in_flight_prewarm_of_its_library_key() {
+        let library = document(
+            "memory://library/lib.sysml",
+            "standard library package Lib { part def Wheel; }",
+            SourceKind::StandardLibrary,
+        );
+        let donor = authority();
+        assert!(donor.prewarm_library(std::slice::from_ref(&library)));
+        let built = Arc::clone(&donor.library.lock().unwrap().as_ref().unwrap().stratum);
+
+        let authority = authority();
+        let pending = Arc::new(PendingStratum {
+            key: library_key([&library]),
+            outcome: Mutex::new(None),
+            settled: std::sync::Condvar::new(),
+        });
+        *authority.pending.lock().unwrap() = Some(Arc::clone(&pending));
+        let stratum = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                PendingSettlement {
+                    authority: &authority,
+                    pending: Arc::clone(&pending),
+                    stratum: Some(Arc::clone(&built)),
+                };
+            });
+            authority
+                .library_stratum(&library_inputs(std::slice::from_ref(&library)), None)
+                .unwrap()
+        });
+        assert!(Arc::ptr_eq(&stratum, &built));
+        assert!(authority.pending.lock().unwrap().is_none());
     }
 
     #[test]

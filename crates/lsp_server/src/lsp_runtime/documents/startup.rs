@@ -168,6 +168,35 @@ pub(super) async fn run_startup_scan(
     let total = Instant::now();
     let roots = inputs.workspace_roots;
     let services = handle.snapshot().services.clone();
+    // The inventory, and the library stratum it selects, depend only on the library roots, so
+    // both overlap workspace discovery and parsing instead of following them.
+    let catalog_task = {
+        let library_service = services.library.clone();
+        let library_paths = request.library_paths.clone();
+        let standard_paths = inputs.standard_library_paths;
+        let prewarm_services = services.clone();
+        let library_admission = handle.snapshot().library_admission;
+        let prewarm = util::env_flag_enabled("SPEC42_LIBRARY_PREWARM", true);
+        tokio::task::spawn_blocking(move || {
+            let library = Instant::now();
+            let catalog =
+                library_service.prepare_catalog_for_roots(&library_paths, &standard_paths);
+            let library_ms = library.elapsed().as_millis();
+            if let (true, Ok(catalog)) = (prewarm, &catalog) {
+                let catalog = catalog.clone();
+                tokio::task::spawn_blocking(move || {
+                    let authored = prewarm_services.syntax.prepare(std::iter::empty());
+                    let documents = catalog.publication_documents(
+                        &authored,
+                        &sysml_query::library::LibraryClosureOptions::default(),
+                        library_admission,
+                    );
+                    prewarm_services.publication.prewarm_library(&documents);
+                });
+            }
+            (catalog, library_ms)
+        })
+    };
     let source = services.source.clone();
     let discover = Instant::now();
     let (entries, summary) =
@@ -215,16 +244,8 @@ pub(super) async fn run_startup_scan(
     if !handle.library_scan_is_current(&token) {
         return;
     }
-    let library = Instant::now();
-    let library_service = services.library.clone();
-    let library_paths = request.library_paths.clone();
-    let standard_paths = inputs.standard_library_paths;
-    let catalog = match tokio::task::spawn_blocking(move || {
-        library_service.prepare_catalog_for_roots(&library_paths, &standard_paths)
-    })
-    .await
-    {
-        Ok(Ok(catalog)) => catalog,
+    let (catalog, library_ms) = match catalog_task.await {
+        Ok((Ok(catalog), library_ms)) => (catalog, library_ms),
         result => {
             super::sync::fail_source_scan(
                 client,
@@ -236,7 +257,6 @@ pub(super) async fn run_startup_scan(
             return;
         }
     };
-    let library_ms = library.elapsed().as_millis();
     let entries = workspace_entries;
     super::sync::index_catalog_for_search(
         client,

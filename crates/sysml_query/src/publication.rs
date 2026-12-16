@@ -242,6 +242,13 @@ impl PublicationService {
             })
     }
 
+    /// Builds the library stratum `documents` select ahead of the first publication that needs
+    /// it. A cache warm only; see [`PublicationAuthority::prewarm_library`]. Call it off the
+    /// host's executor. Returns whether a stratum was built.
+    pub fn prewarm_library(&self, documents: &[SourceDocument]) -> bool {
+        self.inner.prewarm_library(documents)
+    }
+
     pub fn prepare_cancellable(
         &self,
         documents: &[SourceDocument],
