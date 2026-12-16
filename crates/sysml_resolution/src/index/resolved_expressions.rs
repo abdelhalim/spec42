@@ -323,16 +323,13 @@ impl ResolvedExpressionIndex {
                 if effective.len() != 1 {
                     contextual.push((
                         (context, element),
-                        ContextualExpressionRow {
-                            evaluation: crate::EvaluationState::NotRun,
-                            resolved_unit: None,
-                            unbound_inputs: Box::default(),
-                            authored: element,
-                            effective: element,
-                            result: ContextualExpressionResult::Ambiguous(
+                        ContextualExpressionRow::unsettled(
+                            element,
+                            element,
+                            ContextualExpressionResult::Ambiguous(
                                 effective.to_vec().into_boxed_slice(),
                             ),
-                        },
+                        ),
                     ));
                     continue;
                 }
@@ -369,16 +366,13 @@ impl ResolvedExpressionIndex {
                 if origins.len() != 1 {
                     contextual.push((
                         (context, element),
-                        ContextualExpressionRow {
-                            evaluation: crate::EvaluationState::NotRun,
-                            resolved_unit: None,
-                            unbound_inputs: Box::default(),
-                            authored: element,
+                        ContextualExpressionRow::unsettled(
+                            element,
                             effective,
-                            result: ContextualExpressionResult::Ambiguous(
+                            ContextualExpressionResult::Ambiguous(
                                 origins.into_boxed_slice(),
                             ),
-                        },
+                        ),
                     ));
                     continue;
                 }
@@ -499,13 +493,10 @@ impl ResolvedExpressionIndex {
                 ambiguous.dedup();
                 contextual.push((
                     (context, element),
-                    ContextualExpressionRow {
-                        evaluation: crate::EvaluationState::NotRun,
-                        resolved_unit: None,
-                        unbound_inputs: Box::default(),
-                        authored: origin,
-                        effective,
-                        result: if unresolved {
+                    ContextualExpressionRow::unsettled(
+                            origin,
+                            effective,
+                            if unresolved {
                             ContextualExpressionResult::Unresolved
                         } else if ambiguous.is_empty() {
                             ContextualExpressionResult::Resolved(if replacements.is_empty() {
@@ -526,7 +517,7 @@ impl ResolvedExpressionIndex {
                         } else {
                             ContextualExpressionResult::Ambiguous(ambiguous.into_boxed_slice())
                         },
-                    },
+                    ),
                 ));
             }
             Ok((!contextual.is_empty()).then(|| contextual.drain(..).collect::<Box<[_]>>()))
@@ -1208,7 +1199,7 @@ impl<D> SemanticModel<D> {
             PublishedContextualExpression {
                 context,
                 authored_element,
-                evaluation: contextual.evaluation.clone(),
+                evaluation: contextual.evaluation().clone(),
                 unbound_inputs,
                 expression: PublishedExpression {
                     element: effective_element,
@@ -1226,7 +1217,7 @@ impl<D> SemanticModel<D> {
         contextual: &ContextualExpressionRow,
     ) -> Option<Box<[crate::PublishedUnboundInput]>> {
         contextual
-            .unbound_inputs
+            .unbound_inputs()
             .iter()
             .map(|input| {
                 Some(crate::PublishedUnboundInput {
@@ -1394,14 +1385,11 @@ mod tests {
                         .map(|&(context, element)| {
                             (
                                 (DeclarationId(context), DeclarationId(element)),
-                                ContextualExpressionRow {
-                                    authored: DeclarationId(element),
-                                    effective: DeclarationId(element),
-                                    result: ContextualExpressionResult::Unresolved,
-                                    evaluation: crate::EvaluationState::NotRun,
-                                    resolved_unit: None,
-                                    unbound_inputs: Box::default(),
-                                },
+                                ContextualExpressionRow::unsettled(
+                                    DeclarationId(element),
+                                    DeclarationId(element),
+                                    ContextualExpressionResult::Unresolved,
+                                ),
                             )
                         })
                         .collect()
@@ -1448,10 +1436,14 @@ mod tests {
         assert!(rows.get(&(DeclarationId(2), DeclarationId(4))).is_none());
         rows.get_mut(&(DeclarationId(3), DeclarationId(2)))
             .expect("row exists")
-            .resolved_unit = Some(DeclarationId(11));
+            .settle_evaluation(
+                crate::EvaluationState::NonConstant,
+                Some(DeclarationId(11)),
+                Box::default(),
+            );
         assert_eq!(
             rows.get(&(DeclarationId(3), DeclarationId(2)))
-                .and_then(|row| row.resolved_unit),
+                .and_then(|row| row.resolved_unit()),
             Some(DeclarationId(11))
         );
         assert!(rows
