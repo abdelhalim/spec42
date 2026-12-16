@@ -9,6 +9,7 @@
 //! This is the publication boundary for the live workspace: document and configuration updates
 //! enter through its named methods, and readers consume its immutable snapshots.
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -2013,6 +2014,9 @@ pub(crate) enum LibraryReindexCompletion {
     Superseded,
 }
 
+/// The editor version and payload digest of one document's last diagnostics publication.
+type PublishedDiagnosticsRecord = (Option<i32>, blake3::Hash);
+
 #[derive(Clone)]
 pub(crate) struct WorkspaceHandle {
     identity: Arc<()>,
@@ -2020,6 +2024,8 @@ pub(crate) struct WorkspaceHandle {
     snapshot: SnapshotHandle<ServerState>,
     /// The retained failure last shown to the user, so one failure is announced once.
     reported_publication_failure: Arc<std::sync::Mutex<Option<String>>>,
+    /// The last diagnostics publication recorded for each document.
+    published_diagnostics: Arc<std::sync::Mutex<HashMap<Url, PublishedDiagnosticsRecord>>>,
     analysis_queue: Arc<std::sync::Mutex<AnalysisScheduler>>,
     analysis_events: tokio::sync::watch::Sender<AnalysisEvent>,
     analysis_notifications_started: Arc<std::sync::atomic::AtomicBool>,
@@ -2039,6 +2045,7 @@ impl WorkspaceHandle {
             actor,
             snapshot,
             reported_publication_failure: Arc::default(),
+            published_diagnostics: Arc::default(),
             analysis_queue: Arc::default(),
             analysis_events,
             analysis_notifications_started: Arc::default(),
@@ -2086,6 +2093,27 @@ impl WorkspaceHandle {
         }
         *reported = key;
         failure
+    }
+
+    /// Records a diagnostics publication for `uri` and returns whether it must be sent.
+    ///
+    /// Only a repeat of the payload last recorded for an unversioned document is redundant, so
+    /// edited documents, changed diagnostics, and clears always reach the client.
+    pub(crate) fn record_diagnostics_publication(
+        &self,
+        uri: &Url,
+        diagnostics: &[tower_lsp::lsp_types::Diagnostic],
+        version: Option<i32>,
+    ) -> bool {
+        let mut digest = blake3::Hasher::new();
+        serde_json::to_writer(&mut digest, diagnostics).expect("diagnostics serialize");
+        let digest = digest.finalize();
+        let mut published = self
+            .published_diagnostics
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = published.insert(uri.clone(), (version, digest));
+        version.is_some() || previous != Some((None, digest))
     }
 
     /// Latest published snapshot. Non-blocking, never awaits — the whole point.

@@ -298,6 +298,7 @@ pub(crate) async fn did_close(
     }
     // Library diagnostics are only shown while their editor is open.
     if library {
+        handle.record_diagnostics_publication(&uri_norm, &[], None);
         client.publish_diagnostics(uri, vec![], None).await;
     }
 }
@@ -444,6 +445,7 @@ pub(crate) async fn did_change_watched_files(
         .collect::<Vec<_>>();
     drop(current);
     for uri in removed_uris {
+        handle.record_diagnostics_publication(&uri, &[], None);
         client.publish_diagnostics(uri.clone(), vec![], None).await;
         // `normalize_uri` canonicalizes the path. A file that has already been renamed away
         // cannot be canonicalized, so the stored key can differ from the URI the client sent.

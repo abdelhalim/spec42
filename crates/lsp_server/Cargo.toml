@@ -33,6 +33,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 ts-rs = { workspace = true }
 sha2 = { workspace = true }
+blake3 = { workspace = true }
 thiserror = { workspace = true }
 clap = { workspace = true }
 tempfile = { workspace = true }

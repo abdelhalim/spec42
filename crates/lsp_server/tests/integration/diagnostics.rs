@@ -1015,7 +1015,6 @@ fn watched_rename_batch_publishes_once_without_transient_dependent_error() {
     );
     let mut publications = 0;
     let mut ingestion_seen = false;
-    let mut usage_republished = false;
     loop {
         let message = read_message(&mut stdout).expect("message before rename barrier");
         let json: serde_json::Value = serde_json::from_str(&message).expect("json message");
@@ -1027,7 +1026,6 @@ fn watched_rename_batch_publishes_once_without_transient_dependent_error() {
                 .as_str()
                 .is_some_and(|published| published.eq_ignore_ascii_case(usage_uri.as_str()))
         {
-            usage_republished = true;
             assert!(
                 !json["params"]["diagnostics"]
                     .as_array()
@@ -1038,15 +1036,11 @@ fn watched_rename_batch_publishes_once_without_transient_dependent_error() {
             );
         }
         ingestion_seen |= json["id"].as_i64() == Some(barrier_id);
-        if ingestion_seen && publications > 0 && usage_republished {
+        if ingestion_seen && publications > 0 {
             break;
         }
     }
     assert_eq!(publications, 1, "rename should build one publication");
-    assert!(
-        usage_republished,
-        "dependent diagnostics were not refreshed"
-    );
 }
 
 #[test]
@@ -1111,7 +1105,6 @@ fn explorer_rename_notification_publishes_once_without_transient_dependent_error
     );
     let mut publications = 0;
     let mut ingestion_seen = false;
-    let mut usage_republished = false;
     let mut old_cleared = false;
     loop {
         let message = read_message(&mut stdout).expect("message before rename barrier");
@@ -1124,7 +1117,6 @@ fn explorer_rename_notification_publishes_once_without_transient_dependent_error
             if published_uri
                 .is_some_and(|published| published.eq_ignore_ascii_case(usage_uri.as_str()))
             {
-                usage_republished = true;
                 assert!(
                     !json["params"]["diagnostics"]
                         .as_array()
@@ -1146,15 +1138,11 @@ fn explorer_rename_notification_publishes_once_without_transient_dependent_error
             }
         }
         ingestion_seen |= json["id"].as_i64() == Some(barrier_id);
-        if ingestion_seen && publications > 0 && usage_republished && old_cleared {
+        if ingestion_seen && publications > 0 && old_cleared {
             break;
         }
     }
     assert_eq!(publications, 1, "rename should build one publication");
-    assert!(
-        usage_republished,
-        "dependent diagnostics were not refreshed"
-    );
     assert!(
         old_cleared,
         "diagnostics for the renamed-away path were not cleared"

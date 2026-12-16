@@ -135,7 +135,9 @@ async fn publish_if_current(
         .index
         .get(&util::normalize_file_uri(&uri))
         .and_then(|entry| entry.editor_version());
-    client.publish_diagnostics(uri, diagnostics, version).await;
+    if handle.record_diagnostics_publication(&uri, &diagnostics, version) {
+        client.publish_diagnostics(uri, diagnostics, version).await;
+    }
     true
 }
 

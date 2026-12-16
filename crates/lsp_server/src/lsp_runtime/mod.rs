@@ -203,6 +203,9 @@ impl LanguageServer for Backend {
             self.projects.rediscover().await;
             for uri in previous_workspace_uris {
                 if self.projects.existing_handle_for_uri(&uri).is_none() {
+                    for handle in self.projects.handles().iter() {
+                        handle.record_diagnostics_publication(&uri, &[], None);
+                    }
                     self.client.publish_diagnostics(uri, Vec::new(), None).await;
                 }
             }

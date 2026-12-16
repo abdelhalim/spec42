@@ -380,6 +380,9 @@ pub struct TestSession {
     _child: TestServer,
     stdin: std::process::ChildStdin,
     stdout: std::process::ChildStdout,
+    /// The diagnostics last published for each document, as observed by
+    /// [`Self::wait_for_publication_version`].
+    held_diagnostics: serde_json::Map<String, serde_json::Value>,
 }
 
 impl TestSession {
@@ -395,6 +398,7 @@ impl TestSession {
             _child: child,
             stdin,
             stdout,
+            held_diagnostics: serde_json::Map::new(),
         }
     }
 
@@ -672,7 +676,6 @@ impl TestSession {
     ) -> (serde_json::Value, serde_json::Value) {
         let mut diagnostics = None;
         let mut publication = None;
-        let mut workspace_diagnostics = serde_json::Map::new();
         while diagnostics.is_none() || publication.is_none() {
             let message: serde_json::Value = serde_json::from_str(
                 &read_message(&mut self.stdout).expect("versioned publication"),
@@ -680,7 +683,7 @@ impl TestSession {
             .expect("JSON-RPC message");
             if message["method"] == "textDocument/publishDiagnostics" {
                 if let Some(source_uri) = message["params"]["uri"].as_str() {
-                    workspace_diagnostics.insert(
+                    self.held_diagnostics.insert(
                         source_uri.to_owned(),
                         message["params"]["diagnostics"].clone(),
                     );
@@ -715,7 +718,7 @@ impl TestSession {
         }
         (
             publication.unwrap(),
-            serde_json::Value::Object(workspace_diagnostics),
+            serde_json::Value::Object(self.held_diagnostics.clone()),
         )
     }
 
