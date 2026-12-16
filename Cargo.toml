@@ -36,6 +36,18 @@ edition = "2021"
 authors = ["Elan8"]
 license = "MIT"
 
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+# Release without whole-program LTO: same code, ~10x faster to rebuild. For iteration only;
+# compare like with like and take reported numbers from `release`.
+[profile.fastrelease]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
 [profile.profiling]
 inherits = "release"
 debug = true
