@@ -65,6 +65,9 @@ pub struct RootNamespaceFacts {
     /// Root members, root imports, or unnamed root wrappers. Their names are not reachable
     /// through a root name, so closure admission must treat the source as always reachable.
     pub has_global_members: bool,
+    /// The source parsed without errors, so its brace scopes are the namespaces the resolver
+    /// builds and [`unshadowed_name_tokens`] may use them.
+    pub clean_syntax: bool,
 }
 
 fn root_namespace_facts(document: &ParsedDocument) -> RootNamespaceFacts {
@@ -155,8 +158,30 @@ const DECLARATION_KEYWORDS: &[&str] = &[
 /// no reference iterator, so this is a lexical fact answered behind the syntax authority, like
 /// `uses_unit_literals`.
 pub fn name_token_superset(source: &str) -> std::collections::HashSet<String> {
+    scan_name_tokens(source, false).expect("the unscoped scan always completes")
+}
+
+/// [`name_token_superset`] minus the unqualified references that an enclosing brace scope of the
+/// same source declares (by a declaration keyword, a `<short>` name, or a bare `name;` member).
+/// SysML resolves an unqualified name in its local and then its enclosing namespaces before the
+/// root namespace, so such a reference can never reach another source's root package. Only valid
+/// for a source that parsed cleanly; a `//*` note or unbalanced braces fall back to the superset.
+/// Qualification heads (`X::`) are kept as they are.
+pub fn unshadowed_name_tokens(source: &str) -> std::collections::HashSet<String> {
+    scan_name_tokens(source, true).unwrap_or_else(|| name_token_superset(source))
+}
+
+/// `None` when `scoped` and the source's brace scopes are not trustworthy.
+fn scan_name_tokens(source: &str, scoped: bool) -> Option<std::collections::HashSet<String>> {
     let bytes = source.as_bytes();
     let mut names = std::collections::HashSet::new();
+    // Scoped mode: (parent, declared names) per brace scope, and unqualified references by scope.
+    let mut scopes: Vec<(usize, std::collections::HashSet<String>)> =
+        vec![(0, std::collections::HashSet::new())];
+    let mut current = 0usize;
+    let mut references: Vec<(String, usize)> = Vec::new();
+    // At the start of a body member: after `{`, `;`, `}` or the start of the source.
+    let mut member_start = true;
     let mut i = 0usize;
     // After a declaration keyword: the next name is declared, not referenced.
     let mut declaring = false;
@@ -186,6 +211,9 @@ pub fn name_token_superset(source: &str) -> std::collections::HashSet<String> {
         }
         if byte == b'/' && bytes.get(i + 1) == Some(&b'/') {
             // `//*` note: lexed as code (a superset) rather than guessing its extent.
+            if scoped {
+                return None;
+            }
             i += 2;
             continue;
         }
@@ -198,6 +226,7 @@ pub fn name_token_superset(source: &str) -> std::collections::HashSet<String> {
             declaring = false;
             qualified = false;
             short = false;
+            member_start = false;
             continue;
         }
         let name = if byte.is_ascii_alphabetic() || byte == b'_' {
@@ -236,12 +265,35 @@ pub fn name_token_superset(source: &str) -> std::collections::HashSet<String> {
         };
         match name {
             Some((name, basic)) => {
+                let at_member_start = std::mem::replace(&mut member_start, false);
                 if short {
                     // The short name itself; the name after `>` is still declared.
+                    if scoped {
+                        scopes[current].1.insert(name);
+                    }
                 } else if basic && DECLARATION_KEYWORDS.contains(&name.as_str()) {
                     declaring = true;
                 } else if declaring || qualified {
+                    if declaring && scoped {
+                        scopes[current].1.insert(name);
+                    }
                     declaring = false;
+                } else if scoped {
+                    let mut next = i;
+                    while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                        next += 1;
+                    }
+                    let head = bytes.get(next) == Some(&b':')
+                        && bytes.get(next + 1) == Some(&b':')
+                        && bytes.get(next + 2) != Some(&b'>');
+                    if at_member_start && bytes.get(next) == Some(&b';') {
+                        // A bare `name;` body member declares a usage (or enumeration literal).
+                        scopes[current].1.insert(name);
+                    } else if head {
+                        names.insert(name);
+                    } else {
+                        references.push((name, current));
+                    }
                 } else {
                     names.insert(name);
                 }
@@ -251,9 +303,11 @@ pub fn name_token_superset(source: &str) -> std::collections::HashSet<String> {
                 declaring = false;
                 qualified = false;
                 short = false;
+                member_start = false;
             }
             None => {
                 let next = bytes.get(i + 1).copied();
+                member_start = false;
                 if byte == b':' && next == Some(b':') && bytes.get(i + 2) != Some(&b'>') {
                     qualified = true;
                     i += 2;
@@ -278,6 +332,25 @@ pub fn name_token_superset(source: &str) -> std::collections::HashSet<String> {
                 declaring = false;
                 short = false;
                 qualified = false;
+                match byte {
+                    b'{' => {
+                        scopes.push((current, std::collections::HashSet::new()));
+                        current = scopes.len() - 1;
+                        member_start = true;
+                    }
+                    b'}' => {
+                        if current == 0 {
+                            if scoped {
+                                return None;
+                            }
+                        } else {
+                            current = scopes[current].0;
+                        }
+                        member_start = true;
+                    }
+                    b';' => member_start = true,
+                    _ => {}
+                }
                 if byte >= 0x80 {
                     // Skip the remaining bytes of a non-ASCII character.
                     i += 1;
@@ -290,7 +363,26 @@ pub fn name_token_superset(source: &str) -> std::collections::HashSet<String> {
             }
         }
     }
-    names
+    if scoped {
+        if current != 0 {
+            return None;
+        }
+        for (name, scope) in references {
+            let mut scope = Some(scope);
+            let mut shadowed = false;
+            while let Some(index) = scope {
+                if scopes[index].1.contains(&name) {
+                    shadowed = true;
+                    break;
+                }
+                scope = (index != 0).then_some(scopes[index].0);
+            }
+            if !shadowed {
+                names.insert(name);
+            }
+        }
+    }
+    Some(names)
 }
 fn declaration_name(
     document: &ParsedDocument,
@@ -334,6 +426,53 @@ mod tests {
                 !tokens.contains(dropped),
                 "{dropped} is not a reference: {tokens:?}"
             );
+        }
+    }
+
+    #[test]
+    fn unshadowed_tokens_drop_references_an_enclosing_scope_declares() {
+        let tokens = unshadowed_name_tokens(
+            "part def V; package P { part X { allocate A to X; ref r : V; ref s : Root; } \
+             enum def E { Lit; } ref t : Lit; part a { part S; } part b { ref q : S; } \
+             ref h = X::y; }",
+        );
+        for kept in ["A", "Root", "Lit", "S", "X"] {
+            assert!(
+                tokens.contains(kept),
+                "{kept} must stay reachable: {tokens:?}"
+            );
+        }
+        for dropped in ["V", "Declared"] {
+            assert!(
+                !tokens.contains(dropped),
+                "{dropped} is shadowed: {tokens:?}"
+            );
+        }
+        let inner = unshadowed_name_tokens("package P { part X { allocate A to X; } }");
+        assert!(
+            !inner.contains("X"),
+            "the enclosing `part X` shadows X: {inner:?}"
+        );
+        let literal = unshadowed_name_tokens("enum def E { Lit; ref t : Lit; }");
+        assert!(
+            !literal.contains("Lit"),
+            "a bare `Lit;` member declares Lit: {literal:?}"
+        );
+    }
+
+    #[test]
+    fn unshadowed_tokens_fall_back_to_the_superset_when_scopes_are_untrustworthy() {
+        for source in [
+            "package P { part X { ref r : X; }",
+            "package P { part X { ref r : X; } } }",
+            "package P { //* note { */ part X { ref r : X; } }",
+        ] {
+            assert_eq!(
+                unshadowed_name_tokens(source),
+                name_token_superset(source),
+                "{source}"
+            );
+            assert!(unshadowed_name_tokens(source).contains("X"), "{source}");
         }
     }
 
@@ -753,7 +892,10 @@ impl ParsedSource {
 
     /// The root names this source declares, for workspace-closure admission.
     pub fn root_namespace_facts(&self) -> RootNamespaceFacts {
-        root_namespace_facts(self.inner())
+        RootNamespaceFacts {
+            clean_syntax: self.is_clean(),
+            ..root_namespace_facts(self.inner())
+        }
     }
 }
 

@@ -236,7 +236,8 @@ pub struct WorkspaceClosureCandidate<'a> {
 /// (`has_global_members`) or unknown (no current syntax), or when an admitted source may author
 /// one of its root names. Every source sharing a root name is admitted together, so relative
 /// lookup into a root package declared in several sources sees all of them. Name reachability is
-/// a lexical superset, so the closure only ever over-admits. The result is a pure function of the
+/// a lexical superset (minus references a cleanly parsed source's enclosing scopes shadow), so the
+/// closure only ever over-admits. The result is a pure function of the
 /// candidates and does not depend on their order.
 pub fn select_workspace_closure(candidates: &[WorkspaceClosureCandidate<'_>]) -> Vec<bool> {
     let mut by_root: HashMap<String, Vec<usize>> = HashMap::new();
@@ -263,7 +264,14 @@ pub fn select_workspace_closure(candidates: &[WorkspaceClosureCandidate<'_>]) ->
     }
     let mut expanded = HashSet::<String>::new();
     while let Some(index) = queue.pop_front() {
-        let mut reached = crate::syntax::name_token_superset(candidates[index].text)
+        let candidate = &candidates[index];
+        // Brace scopes match the resolver's namespaces only for a current, cleanly parsed source.
+        let tokens = if candidate.root_facts.is_some_and(|facts| facts.clean_syntax) {
+            crate::syntax::unshadowed_name_tokens(candidate.text)
+        } else {
+            crate::syntax::name_token_superset(candidate.text)
+        };
+        let mut reached = tokens
             .into_iter()
             .filter(|name| by_root.contains_key(name))
             .collect::<Vec<_>>();
@@ -1478,6 +1486,39 @@ mod tests {
             closure_of(&[("package Unrelated;", false)]),
             vec![false],
             "without seeds only always-reachable sources are admitted"
+        );
+    }
+
+    #[test]
+    fn workspace_closure_skips_roots_only_named_by_shadowed_references() {
+        // `Inner` and `Lit` are declared by an enclosing scope of the seed, so its references to
+        // them never reach the root packages of the same names; `Free` is not shadowed.
+        let seed = "package Open { part Inner { ref f : Free; ref i : Inner; } \
+                    part def D { Lit; ref t : Lit; } }";
+        assert!(
+            SyntaxAuthority::new()
+                .parse_text(seed)
+                .root_namespace_facts()
+                .clean_syntax
+        );
+        let selected = closure_of(&[
+            (seed, true),
+            ("package Inner { part def X; }", false),
+            ("package Lit { part def X; }", false),
+            ("package Free { part def X; }", false),
+        ]);
+        assert_eq!(selected, vec![true, false, false, true]);
+        let unclean = closure_of(&[
+            (
+                "package Open { part Inner { ref f : Free; ref i : Inner; } @@@ }",
+                true,
+            ),
+            ("package Inner { part def X; }", false),
+        ]);
+        assert_eq!(
+            unclean,
+            vec![true, true],
+            "a source that does not parse cleanly keeps the unscoped superset"
         );
     }
 
