@@ -13,7 +13,8 @@ use crate::resolve::results::ResolutionStatus;
 /// target range stay in authored canonical order because the CSR is filled in ascending id order.
 #[derive(Debug)]
 pub(crate) struct ReverseReferenceIndex {
-    pub(crate) ranges: Box<[(u32, u32)]>,
+    /// `ranges[i]..ranges[i + 1]` is target `i`'s run in `references`.
+    pub(crate) ranges: Box<[u32]>,
     pub(crate) references: Box<[AuthoredReferenceId]>,
 }
 
@@ -32,14 +33,14 @@ impl ReverseReferenceIndex {
             }
         }
 
-        let mut ranges = Vec::with_capacity(declarations);
+        let mut ranges = Vec::with_capacity(declarations + 1);
         let mut starts = Vec::with_capacity(declarations);
         let mut end = 0u32;
+        ranges.push(end);
         for count in counts {
-            let start = end;
+            starts.push(end);
             end = end.checked_add(count).ok_or(ResolutionError::Capacity)?;
-            ranges.push((start, end));
-            starts.push(start);
+            ranges.push(end);
         }
         let reference_count = usize::try_from(end).map_err(|_| ResolutionError::Capacity)?;
         let mut references = vec![AuthoredReferenceId(0); reference_count];
@@ -64,7 +65,9 @@ impl ReverseReferenceIndex {
     }
 
     pub(crate) fn references(&self, target: DeclarationId) -> &[AuthoredReferenceId] {
-        let Some(&(start, end)) = self.ranges.get(target.index()) else {
+        let index = target.index();
+        let (Some(&start), Some(&end)) = (self.ranges.get(index), self.ranges.get(index + 1))
+        else {
             return &[];
         };
         self.references
