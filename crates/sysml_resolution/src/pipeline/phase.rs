@@ -977,13 +977,18 @@ impl Indexed {
             by_document,
             namespace_checks,
         } = self.derive_diagnostics(&sources, reported, standard_library_availability, schedule)?;
+        // Pending evaluation facts are inputs of evaluation, contextual settlement, expression
+        // indexing and diagnostics, all of which have run; the settled results are
+        // `evaluation` and `resolved_expressions`. A sealed model holds only those results.
+        let mut storage = self.storage;
+        storage.evaluation_facts = Box::default();
         // The parse product is consumed here and goes no further: this is the barrier that makes
         // "a sealed publication holds no parse tree" true by construction rather than by review.
         Ok(Complete {
             sources,
             namespace_checks,
             model: ResolvedSemanticModel {
-                storage: self.storage,
+                storage,
                 direct_names: self.direct_names,
                 effective_imports: self.effective_imports,
                 exported_imports: self.exported_imports,
