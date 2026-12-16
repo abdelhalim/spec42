@@ -173,7 +173,9 @@ pub(crate) struct SpecializationClosure {
     pub(crate) starts: Box<[u32]>,
     /// `(ancestor, scopes)` sorted by ancestor within each declaration's range, so a conformance
     /// question is a binary search rather than a scan.
-    pub(crate) ancestors: Box<[(DeclarationId, u8)]>,
+    pub(crate) ancestors: Box<[DeclarationId]>,
+    /// The scopes reaching each entry of `ancestors`, kept parallel to avoid tuple padding.
+    pub(crate) ancestor_scopes: Box<[u8]>,
     /// Declarations that reach themselves through specialization. Their ancestor sets are still
     /// published. KerML 7.3.2.3 treats a cycle as shared extent; only an entirely closed cycle
     /// that does not include `Base::Anything` is a modelling error (`invalid_closed_cycle`).
@@ -236,6 +238,7 @@ impl SpecializationClosure {
 
         let mut starts = Vec::with_capacity(count.saturating_add(1));
         let mut ancestors = Vec::new();
+        let mut ancestor_scopes = Vec::new();
         let mut cyclic = vec![false; count];
         for (index, entry) in closure.into_iter().enumerate() {
             let id = DeclarationId::from_index(index).map_err(|_| ResolutionError::Capacity)?;
@@ -245,7 +248,8 @@ impl SpecializationClosure {
                     cyclic[index] = true;
                     continue;
                 }
-                ancestors.push((ancestor, scopes));
+                ancestors.push(ancestor);
+                ancestor_scopes.push(scopes);
             }
         }
         starts.push(u32::try_from(ancestors.len()).map_err(|_| ResolutionError::Capacity)?);
@@ -253,6 +257,7 @@ impl SpecializationClosure {
         Ok(Self {
             starts: starts.into_boxed_slice(),
             ancestors: ancestors.into_boxed_slice(),
+            ancestor_scopes: ancestor_scopes.into_boxed_slice(),
             cyclic: cyclic.into_boxed_slice(),
             invalid_closed_cycle,
         })
@@ -265,9 +270,8 @@ impl SpecializationClosure {
         scope: ScopeBits,
     ) -> impl Iterator<Item = DeclarationId> + '_ {
         self.entries(declaration)
-            .iter()
             .filter(move |(_, scopes)| scopes & scope.bit() != 0)
-            .map(|(ancestor, _)| *ancestor)
+            .map(|(ancestor, _)| ancestor)
     }
 
     /// Every strict ancestor of `declaration` with the scopes that reach it.
@@ -276,8 +280,7 @@ impl SpecializationClosure {
         declaration: DeclarationId,
     ) -> impl Iterator<Item = (DeclarationId, Vec<ScopeBits>)> + '_ {
         self.entries(declaration)
-            .iter()
-            .map(|(ancestor, scopes)| (*ancestor, scopes_of(*scopes).collect()))
+            .map(|(ancestor, scopes)| (ancestor, scopes_of(scopes).collect()))
     }
 
     /// Whether `specific` reaches `general` through specialization within `scope`.
@@ -290,10 +293,10 @@ impl SpecializationClosure {
         general: DeclarationId,
         scope: ScopeBits,
     ) -> bool {
-        let entries = self.entries(specific);
-        entries
-            .binary_search_by_key(&general, |(ancestor, _)| *ancestor)
-            .is_ok_and(|found| entries[found].1 & scope.bit() != 0)
+        let (ancestors, scopes) = self.entry_slices(specific);
+        ancestors
+            .binary_search(&general)
+            .is_ok_and(|found| scopes[found] & scope.bit() != 0)
     }
 
     /// Whether `declaration` reaches itself through specialization.
@@ -313,15 +316,29 @@ impl SpecializationClosure {
             .unwrap_or(false)
     }
 
-    pub(crate) fn entries(&self, declaration: DeclarationId) -> &[(DeclarationId, u8)] {
+    /// Every strict ancestor of `declaration`, ascending, with the scope bits that reach it.
+    pub(crate) fn entries(
+        &self,
+        declaration: DeclarationId,
+    ) -> impl Iterator<Item = (DeclarationId, u8)> + '_ {
+        let (ancestors, scopes) = self.entry_slices(declaration);
+        ancestors.iter().copied().zip(scopes.iter().copied())
+    }
+
+    fn entry_slices(&self, declaration: DeclarationId) -> (&[DeclarationId], &[u8]) {
         let index = declaration.index();
         let (Some(&start), Some(&end)) = (self.starts.get(index), self.starts.get(index + 1))
         else {
-            return &[];
+            return (&[], &[]);
         };
-        self.ancestors
-            .get(start as usize..end as usize)
-            .unwrap_or_default()
+        let range = start as usize..end as usize;
+        match (
+            self.ancestors.get(range.clone()),
+            self.ancestor_scopes.get(range),
+        ) {
+            (Some(ancestors), Some(scopes)) => (ancestors, scopes),
+            _ => (&[], &[]),
+        }
     }
 }
 

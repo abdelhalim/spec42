@@ -274,12 +274,13 @@ impl ResolvedExpressionIndex {
         for index in 0..count {
             let declaration =
                 DeclarationId::from_index(index).map_err(|_| ResolutionError::Capacity)?;
-            expression_elements[index] = body(declaration).is_some()
-                || inputs.types.specialization.entries(declaration).iter().any(
-                    |(ancestor, scopes)| {
-                        scopes & ScopeBits::Redefinition.bit() != 0 && body(*ancestor).is_some()
-                    },
-                );
+            expression_elements[index] =
+                body(declaration).is_some()
+                    || inputs.types.specialization.entries(declaration).any(
+                        |(ancestor, scopes)| {
+                            scopes & ScopeBits::Redefinition.bit() != 0 && body(ancestor).is_some()
+                        },
+                    );
             relevant[index] = expression_elements[index];
         }
         for row in rows.iter().flatten() {
@@ -344,9 +345,8 @@ impl ResolvedExpressionIndex {
                             .types
                             .specialization
                             .entries(effective)
-                            .iter()
                             .filter(|(_, scopes)| scopes & ScopeBits::Redefinition.bit() != 0)
-                            .map(|(ancestor, _)| *ancestor)
+                            .map(|(ancestor, _)| ancestor)
                             .filter(|ancestor| body(*ancestor).is_some()),
                     );
                     let all = origins.clone();
@@ -654,7 +654,7 @@ fn effective_substitutions(
                 .and_modify(|candidates: &mut EffectiveCandidates| candidates.push(member))
                 .or_insert(EffectiveCandidates::One(member));
         }
-        for &(ancestor, scopes) in types.specialization.entries(member) {
+        for (ancestor, scopes) in types.specialization.entries(member) {
             if scopes & ScopeBits::Redefinition.bit() != 0 && relevant[ancestor.index()] {
                 substitutions
                     .entry(ancestor)

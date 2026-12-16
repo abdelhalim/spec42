@@ -281,9 +281,8 @@ impl<D> SemanticModel<D> {
         owners.extend(
             specialization
                 .entries(id)
-                .iter()
                 .filter(|(_, scopes)| scopes & ScopeBits::AnySpecialization.bit() != 0)
-                .map(|(ancestor, _)| *ancestor),
+                .map(|(ancestor, _)| ancestor),
         );
         let candidates = owners
             .iter()

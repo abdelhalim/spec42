@@ -232,9 +232,8 @@ fn shares_redefinition(types: &TypeIndex, left: DeclarationId, right: Declaratio
         let mut values = types
             .specialization()
             .entries(declaration)
-            .iter()
             .filter(|(_, scopes)| scopes & ScopeBits::Redefinition.bit() != 0)
-            .map(|(ancestor, _)| *ancestor)
+            .map(|(ancestor, _)| ancestor)
             .collect::<Vec<_>>();
         values.push(declaration);
         values

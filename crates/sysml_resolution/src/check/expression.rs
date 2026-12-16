@@ -653,8 +653,7 @@ impl<D> SemanticModel<D> {
                     self.types
                         .specialization()
                         .entries(specific)
-                        .iter()
-                        .map(|(general, _)| *general),
+                        .map(|(general, _)| general),
                 )
                 .any(|general| {
                     self.types
