@@ -299,27 +299,9 @@ impl SemanticModelBuilder {
             self.declaration_facts.push(DeclarationFacts {
                 short_name: relocation.declared_name(facts.short_name)?,
                 derived_name: relocation.optional_symbol(facts.derived_name)?,
-                view_rendering_reference: facts
-                    .view_rendering_reference
-                    .map(|reference| relocation.reference(reference))
-                    .transpose()?,
-                cross_feature_projection: facts
-                    .cross_feature_projection
-                    .map(|projection| {
-                        Ok::<_, ConstructionError>(super::facts::CrossFeatureProjection {
-                            cross_feature: relocation.declaration(projection.cross_feature)?,
-                            owned_cross_feature: relocation
-                                .declaration(projection.owned_cross_feature)?,
-                        })
-                    })
-                    .transpose()?,
                 expression_result: facts
                     .expression_result
                     .map(|result| relocation.declaration(result))
-                    .transpose()?,
-                implicit_transition_source: facts
-                    .implicit_transition_source
-                    .map(|source| relocation.declaration(source))
                     .transpose()?,
                 then_source: facts
                     .then_source
@@ -332,6 +314,36 @@ impl SemanticModelBuilder {
                                 ThenSource::InitialNode(relocation.declaration(id)?)
                             }
                         })
+                    })
+                    .transpose()?,
+                rare: facts
+                    .rare
+                    .as_deref()
+                    .map(|rare| {
+                        Ok::<_, ConstructionError>(Box::new(super::facts::RareDeclarationFacts {
+                            view_rendering_reference: rare
+                                .view_rendering_reference
+                                .map(|reference| relocation.reference(reference))
+                                .transpose()?,
+                            cross_feature_projection: rare
+                                .cross_feature_projection
+                                .map(|projection| {
+                                    Ok::<_, ConstructionError>(
+                                        super::facts::CrossFeatureProjection {
+                                            cross_feature: relocation
+                                                .declaration(projection.cross_feature)?,
+                                            owned_cross_feature: relocation
+                                                .declaration(projection.owned_cross_feature)?,
+                                        },
+                                    )
+                                })
+                                .transpose()?,
+                            implicit_transition_source: rare
+                                .implicit_transition_source
+                                .map(|source| relocation.declaration(source))
+                                .transpose()?,
+                            ..rare.clone()
+                        }))
                     })
                     .transpose()?,
                 ..facts.clone()
