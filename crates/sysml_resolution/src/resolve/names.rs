@@ -54,10 +54,17 @@ impl CandidateRange {
     }
 }
 
+/// `(owner, name) -> candidates`, stored owner-major in compressed-row form.
+///
+/// Owner slot 0 is the root scope and slot `i + 1` is declaration `i`. `owner_starts[slot]..
+/// owner_starts[slot + 1]` are that owner's keys, whose `names` are ascending, and
+/// `candidate_starts[key]..candidate_starts[key + 1]` are the key's ascending candidates. This is
+/// the canonical `(owner, name, candidate)` order without repeating the owner per key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NameIndex {
-    pub(crate) keys: Box<[NameKey]>,
-    pub(crate) ranges: Box<[CandidateRange]>,
+    owner_starts: Box<[u32]>,
+    names: Box<[NameId]>,
+    candidate_starts: Box<[u32]>,
     pub(crate) candidates: Box<[DeclarationId]>,
 }
 
@@ -217,12 +224,15 @@ impl NameIndex {
             return Ok(self);
         }
         let mut entries = additional.to_vec();
-        for (key, range) in self.keys.iter().zip(self.ranges.iter()) {
-            for candidate in range
-                .slice(&self.candidates)
-                .ok_or(ResolutionError::InvalidStorage)?
-            {
-                entries.push((*key, *candidate));
+        entries
+            .try_reserve(self.candidates.len())
+            .map_err(|_| ResolutionError::Capacity)?;
+        for slot in 0..self.owner_starts.len().saturating_sub(1) {
+            let owner = owner_for_slot(slot)?;
+            for (name, candidates) in self.entries_for_slot(slot) {
+                for candidate in candidates {
+                    entries.push((NameKey { owner, name }, *candidate));
+                }
             }
         }
         Self::build(entries)
@@ -234,35 +244,78 @@ impl NameIndex {
         entries.sort_by_key(name_entry_sort_key);
         entries.dedup();
 
-        let mut keys = Vec::new();
-        let mut ranges = Vec::new();
+        let slots = entries
+            .last()
+            .map_or(0, |(key, _)| owner_slot(key.owner).saturating_add(1));
+        let mut owner_starts = Vec::new();
+        let mut names = Vec::new();
+        let mut candidate_starts = Vec::new();
         let mut candidates = Vec::new();
-        keys.try_reserve(entries.len())
+        owner_starts
+            .try_reserve(slots.saturating_add(1))
             .map_err(|_| ResolutionError::Capacity)?;
-        ranges
+        names
             .try_reserve(entries.len())
+            .map_err(|_| ResolutionError::Capacity)?;
+        candidate_starts
+            .try_reserve(entries.len().saturating_add(1))
             .map_err(|_| ResolutionError::Capacity)?;
         candidates
             .try_reserve(entries.len())
             .map_err(|_| ResolutionError::Capacity)?;
 
         let mut cursor = 0;
-        while cursor < entries.len() {
-            let key = entries[cursor].0;
-            let start = candidates.len();
-            while cursor < entries.len() && entries[cursor].0 == key {
-                candidates.push(entries[cursor].1);
-                cursor += 1;
+        for slot in 0..slots {
+            owner_starts.push(u32::try_from(names.len()).map_err(|_| ResolutionError::Capacity)?);
+            while cursor < entries.len() && owner_slot(entries[cursor].0.owner) == slot {
+                let key = entries[cursor].0;
+                candidate_starts
+                    .push(u32::try_from(candidates.len()).map_err(|_| ResolutionError::Capacity)?);
+                while cursor < entries.len() && entries[cursor].0 == key {
+                    candidates.push(entries[cursor].1);
+                    cursor += 1;
+                }
+                names.push(key.name);
             }
-            keys.push(key);
-            ranges.push(CandidateRange::from_bounds(start, candidates.len())?);
         }
+        if cursor != entries.len() {
+            return Err(ResolutionError::InvalidStorage);
+        }
+        owner_starts.push(u32::try_from(names.len()).map_err(|_| ResolutionError::Capacity)?);
+        candidate_starts
+            .push(u32::try_from(candidates.len()).map_err(|_| ResolutionError::Capacity)?);
 
         Ok(Self {
-            keys: keys.into_boxed_slice(),
-            ranges: ranges.into_boxed_slice(),
+            owner_starts: owner_starts.into_boxed_slice(),
+            names: names.into_boxed_slice(),
+            candidate_starts: candidate_starts.into_boxed_slice(),
             candidates: candidates.into_boxed_slice(),
         })
+    }
+
+    fn keys_for_slot(&self, slot: usize) -> std::ops::Range<usize> {
+        match (self.owner_starts.get(slot), self.owner_starts.get(slot + 1)) {
+            (Some(&start), Some(&end)) => start as usize..end as usize,
+            _ => 0..0,
+        }
+    }
+
+    fn candidates_for_key(&self, key: usize) -> &[DeclarationId] {
+        match (
+            self.candidate_starts.get(key),
+            self.candidate_starts.get(key + 1),
+        ) {
+            (Some(&start), Some(&end)) => self
+                .candidates
+                .get(start as usize..end as usize)
+                .unwrap_or_default(),
+            _ => &[],
+        }
+    }
+
+    fn entries_for_slot(&self, slot: usize) -> impl Iterator<Item = (NameId, &[DeclarationId])> {
+        self.keys_for_slot(slot)
+            .map(move |key| (self.names[key], self.candidates_for_key(key)))
     }
 
     pub(crate) fn candidates(
@@ -270,13 +323,11 @@ impl NameIndex {
         owner: Option<DeclarationId>,
         name: NameId,
     ) -> &[DeclarationId] {
-        let key = NameKey { owner, name };
-        let Ok(index) = self.keys.binary_search(&key) else {
+        let keys = self.keys_for_slot(owner_slot(owner));
+        let Ok(offset) = self.names[keys.clone()].binary_search(&name) else {
             return &[];
         };
-        let candidates = self.ranges[index]
-            .slice(&self.candidates)
-            .unwrap_or_default();
+        let candidates = self.candidates_for_key(keys.start + offset);
         record_visited_index_entries(candidates.len());
         candidates
     }
@@ -285,19 +336,22 @@ impl NameIndex {
         &self,
         owner: Option<DeclarationId>,
     ) -> impl Iterator<Item = (NameId, &[DeclarationId])> {
-        let start = self.keys.partition_point(|key| key.owner < owner);
-        let end = self.keys.partition_point(|key| key.owner <= owner);
-        self.keys[start..end]
-            .iter()
-            .zip(&self.ranges[start..end])
-            .filter_map(|(key, range)| {
-                range
-                    .slice(&self.candidates)
-                    .map(|candidates| (key.name, candidates))
-            })
+        self.entries_for_slot(owner_slot(owner))
     }
 }
 
+fn owner_slot(owner: Option<DeclarationId>) -> usize {
+    owner.map_or(0, |owner| owner.index().saturating_add(1))
+}
+
+fn owner_for_slot(slot: usize) -> Result<Option<DeclarationId>, ResolutionError> {
+    match slot.checked_sub(1) {
+        None => Ok(None),
+        Some(index) => DeclarationId::from_index(index)
+            .map(Some)
+            .map_err(|_| ResolutionError::Capacity),
+    }
+}
 /// The tuple's canonical `Ord` encoded as one integer comparison.
 ///
 /// `None` sorts before every owner and `Some(u32::MAX)` still fits because the owner occupies 33
