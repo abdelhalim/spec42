@@ -728,6 +728,11 @@ fn admit_prepared_publication(
             }
             // Transfer the existing leases: admission never acquires or parses syntax. New
             // library sources were selected by the captured immutable canonical catalogue.
+            let admitted = prepared
+                .input_sources
+                .iter()
+                .map(|document| document.uri().clone())
+                .collect::<std::collections::HashSet<_>>();
             for (document, parsed) in prepared.syntax.into_sources() {
                 let uri = document.uri().clone();
                 let editor_revision = state
@@ -743,11 +748,28 @@ fn admit_prepared_publication(
                     crate::session::state::IndexEntry {
                         document,
                         parsed: Some(parsed),
+                        evicted_closure_facts: None,
                         admitted_to_publication: true,
                         workspace_source,
                         editor_revision,
                     },
                 );
+            }
+            // Open-closure admission keeps only closure facts for closed workspace sources the
+            // publication does not admit; they are parsed again if a later closure reaches them.
+            if state.workspace_admission
+                == sysml_query::library::WorkspaceAdmissionPolicy::OpenClosure
+            {
+                for (uri, entry) in state.index.iter_mut() {
+                    if entry.parsed.is_some()
+                        && entry.workspace_source
+                        && entry.document.kind() == sysml_query::source::SourceKind::Workspace
+                        && !entry.is_editor_open()
+                        && !admitted.contains(uri)
+                    {
+                        entry.evict_syntax();
+                    }
+                }
             }
             let prepared = prepared.publication;
             let token = state.session.begin_build(prepared.identity().clone());
@@ -1178,7 +1200,7 @@ mod library_reindex_tests {
         let document = services
             .source
             .admit_url(url.clone(), text, SourceKind::Workspace);
-        crate::session::services::parse_scanned_documents(vec![document], false, &services)
+        crate::session::services::parse_scanned_documents(vec![document], false, true, &services)
     }
 
     fn scan_catalog(

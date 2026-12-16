@@ -11,11 +11,11 @@ use std::sync::Arc;
 pub use sysml_resolution::source::ContentDigest;
 pub use sysml_resolution::syntax::{
     is_reserved_keyword, reserved_keywords, type_slot_before, ImportScope, PackageTargets,
-    ParsedSource, PreparedSyntax, RecoveredShortName, SyntaxClosureFacts, SyntaxDiagnostic,
-    SyntaxDiagnosticCategory, SyntaxDiagnosticSeverity, SyntaxFileImport, SyntaxFoldingKind,
-    SyntaxFoldingRegion, SyntaxImport, SyntaxOutlineKind, SyntaxOutlineNode, SyntaxRange,
-    SyntaxRecoveryProvenance, SyntaxRole, SyntaxToken, SyntaxTypeRelation, SyntaxTypeSlot,
-    SyntaxUnitLiteral, RESERVED_KEYWORDS,
+    ParsedSource, PreparedSyntax, RecoveredShortName, RootNamespaceFacts, SyntaxClosureFacts,
+    SyntaxDiagnostic, SyntaxDiagnosticCategory, SyntaxDiagnosticSeverity, SyntaxFileImport,
+    SyntaxFoldingKind, SyntaxFoldingRegion, SyntaxImport, SyntaxOutlineKind, SyntaxOutlineNode,
+    SyntaxRange, SyntaxRecoveryProvenance, SyntaxRole, SyntaxToken, SyntaxTypeRelation,
+    SyntaxTypeSlot, SyntaxUnitLiteral, RESERVED_KEYWORDS,
 };
 
 use sysml_resolution::syntax::SyntaxAuthority;
@@ -34,6 +34,11 @@ impl SyntaxService {
     /// The parsed tree for an admitted document: a memo hit, or one parse.
     pub fn parse(&self, document: &crate::source::SourceDocument) -> ParsedSource {
         self.inner.parse(document)
+    }
+
+    /// A memo hit, or a parse that is not memoised; see `SyntaxAuthority::parse_unretained`.
+    pub fn parse_unretained(&self, document: &crate::source::SourceDocument) -> ParsedSource {
+        self.inner.parse_unretained(document)
     }
 
     /// Retain prepared source/syntax pairs through a later guarded admission without reparsing.

@@ -47,7 +47,10 @@ pub(crate) fn scan_sysml_files(
 pub(crate) struct ParsedScanEntry {
     pub(crate) uri: Url,
     pub(crate) document: SourceDocument,
-    pub(crate) parsed: ParsedSource,
+    /// `None` when the scan kept only the closure facts of the revision.
+    pub(crate) parsed: Option<ParsedSource>,
+    pub(crate) evicted_closure_facts:
+        Option<std::sync::Arc<sysml_query::syntax::RootNamespaceFacts>>,
     pub(crate) parse_errors: Vec<String>,
 }
 
@@ -71,18 +74,34 @@ fn warning_from_parse_errors(
 }
 
 /// Scan entries for documents the source authority already admitted (the library closure).
+///
+/// Without `retain_syntax` (open-closure admission) each tree is released right after its closure
+/// facts and parse warnings are taken, so a large workspace is never resident as trees at once;
+/// the publication parses the admitted closure again through the memo.
 pub(crate) fn parse_scanned_documents(
     documents: Vec<SourceDocument>,
     parallel_enabled: bool,
+    retain_syntax: bool,
     services: &Services,
 ) -> Vec<ParsedScanEntry> {
     let entry = |document: SourceDocument| {
-        let parsed = services.syntax.parse(&document);
+        let parsed = if retain_syntax {
+            services.syntax.parse(&document)
+        } else {
+            services.syntax.parse_unretained(&document)
+        };
         let parse_errors = util::parse_failure_diagnostics(&parsed, 5);
+        let (parsed, evicted_closure_facts) = if retain_syntax {
+            (Some(parsed), None)
+        } else {
+            let facts = std::sync::Arc::new(parsed.root_namespace_facts());
+            (None, Some(facts))
+        };
         ParsedScanEntry {
             uri: document.uri().clone(),
             document,
             parsed,
+            evicted_closure_facts,
             parse_errors,
         }
     };
@@ -129,11 +148,13 @@ pub(crate) fn store_document_text_fast(
         .and_then(|entry| entry.parsed.clone());
     let editor_revision = previous.and_then(|entry| entry.editor_revision.clone());
     let workspace_source = previous.map_or(!kind.is_library(), |entry| entry.workspace_source);
+    let evicted_closure_facts = previous.and_then(|entry| entry.evicted_closure_facts.clone());
     state.index_mut().insert(
         uri_norm.clone(),
         IndexEntry {
             document,
             parsed,
+            evicted_closure_facts,
             admitted_to_publication: true,
             workspace_source,
             editor_revision,
@@ -157,8 +178,11 @@ pub(crate) fn ingest_parsed_scan_entries_batch(
         state.index_mut().insert(
             uri_norm.clone(),
             IndexEntry {
+                evicted_closure_facts: entry
+                    .evicted_closure_facts
+                    .map(|facts| (entry.document.digest(), facts)),
                 document: entry.document,
-                parsed: Some(entry.parsed),
+                parsed: entry.parsed,
                 admitted_to_publication: true,
                 workspace_source: true,
                 editor_revision,

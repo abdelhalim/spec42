@@ -19,16 +19,20 @@ pub(crate) fn index_library_search_entries(
             .index()
             .get(&uri_norm)
             .is_some_and(|entry| entry.workspace_source);
-        let symbols =
-            library_search::search_symbols_from_recovered_short_names(&entry.parsed, &uri_norm)
-                .into_iter()
-                .map(library_search::RecoverySearchSymbol::into_search_only_symbol)
-                .collect::<Vec<_>>();
+        // Library catalog scans always retain syntax.
+        let parsed = entry
+            .parsed
+            .expect("library search entries are scanned with syntax");
+        let symbols = library_search::search_symbols_from_recovered_short_names(&parsed, &uri_norm)
+            .into_iter()
+            .map(library_search::RecoverySearchSymbol::into_search_only_symbol)
+            .collect::<Vec<_>>();
         state.index_mut().insert(
             uri_norm.clone(),
             IndexEntry {
                 document: entry.document.clone(),
-                parsed: Some(entry.parsed),
+                parsed: Some(parsed),
+                evicted_closure_facts: None,
                 admitted_to_publication: admitted,
                 workspace_source,
                 editor_revision: None,

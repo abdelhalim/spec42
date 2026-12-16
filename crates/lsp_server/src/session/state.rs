@@ -5,7 +5,7 @@ use sysml_query::publication::{
     PublicationBuildFailure, PublicationSession, PublicationToken, SessionLifecycle,
 };
 use sysml_query::source::SourceDocument;
-use sysml_query::syntax::ParsedSource;
+use sysml_query::syntax::{ContentDigest, ParsedSource, RootNamespaceFacts};
 use sysml_query::Services;
 use sysml_query::StandardLibraryAvailability;
 use tower_lsp::lsp_types::Url;
@@ -18,6 +18,10 @@ use tower_lsp::lsp_types::Url;
 pub(crate) struct IndexEntry {
     pub(crate) document: SourceDocument,
     pub(crate) parsed: Option<ParsedSource>,
+    /// Workspace-closure facts kept after the tree of a closed source outside the open-document
+    /// closure was released (`OpenClosure` admission only). Valid only for the paired digest; a
+    /// later revision without syntax is admitted until it is parsed.
+    pub(crate) evicted_closure_facts: Option<(ContentDigest, Arc<RootNamespaceFacts>)>,
     /// When `false`, the file is indexed for `sysml/librarySearch` only and is not admitted.
     pub(crate) admitted_to_publication: bool,
     /// Selected by the workspace source provider, independently of a configured library role.
@@ -41,6 +45,33 @@ impl IndexEntry {
                 message: "Source syntax is being updated".into(),
                 data: None,
             })
+    }
+
+    /// The closure facts of the current revision, from its tree or from an evicted tree.
+    pub(crate) fn closure_root_facts(&self) -> Option<std::borrow::Cow<'_, RootNamespaceFacts>> {
+        let digest = self.document.digest();
+        if let Some(parsed) = self
+            .parsed
+            .as_ref()
+            .filter(|parsed| parsed.digest() == digest)
+        {
+            return Some(std::borrow::Cow::Owned(parsed.root_namespace_facts()));
+        }
+        self.evicted_closure_facts
+            .as_ref()
+            .filter(|(facts_digest, _)| *facts_digest == digest)
+            .map(|(_, facts)| std::borrow::Cow::Borrowed(&**facts))
+    }
+
+    /// Release the tree, keeping only what closure admission needs. A reader that later needs
+    /// syntax for this source sees it as pending until the source is admitted and parsed again.
+    pub(crate) fn evict_syntax(&mut self) {
+        if let Some(parsed) = self.parsed.take() {
+            if parsed.digest() == self.document.digest() {
+                self.evicted_closure_facts =
+                    Some((parsed.digest(), Arc::new(parsed.root_namespace_facts())));
+            }
+        }
     }
 
     pub(crate) fn is_editor_open(&self) -> bool {
@@ -83,6 +114,7 @@ impl IndexEntry {
         Self {
             document,
             parsed: Some(parsed),
+            evicted_closure_facts: None,
             admitted_to_publication: true,
             workspace_source: true,
             editor_revision: None,
@@ -369,14 +401,22 @@ pub(crate) fn publication_inputs(
     }
 
     if state.workspace_admission() == sysml_query::library::WorkspaceAdmissionPolicy::OpenClosure {
-        let candidates = documents
+        let root_facts = documents
             .iter()
             .map(|document| {
+                state
+                    .index()
+                    .get(document.uri())
+                    .and_then(IndexEntry::closure_root_facts)
+            })
+            .collect::<Vec<_>>();
+        let candidates = documents
+            .iter()
+            .zip(&root_facts)
+            .map(|(document, root_facts)| {
                 let entry = state.index().get(document.uri());
                 sysml_query::library::WorkspaceClosureCandidate {
-                    parsed: entry
-                        .and_then(|entry| entry.parsed.as_ref())
-                        .filter(|parsed| parsed.digest() == document.digest()),
+                    root_facts: root_facts.as_deref(),
                     text: document.content(),
                     seed: document.kind() != SourceKind::Workspace
                         || entry.is_none_or(IndexEntry::is_editor_open),
@@ -531,6 +571,57 @@ mod tests {
         state.index.get_mut(&open).unwrap().close_editor();
         state.index.get_mut(&other).unwrap().close_editor();
         assert_eq!(admitted(&state), vec![open, other, used]);
+    }
+
+    #[test]
+    fn evicted_syntax_keeps_closure_selection_until_the_source_changes() {
+        let mut state = ServerState {
+            workspace_admission: sysml_query::library::WorkspaceAdmissionPolicy::OpenClosure,
+            ..ServerState::default()
+        };
+        let open = Url::parse("file:///ws/open.sysml").unwrap();
+        let used = Url::parse("file:///ws/used.sysml").unwrap();
+        let other = Url::parse("file:///ws/other.sysml").unwrap();
+        for (uri, text) in [
+            (&open, "package Open { part p : Used::U; }"),
+            (&used, "package Used { part def U; }"),
+            (&other, "package Other { part q : Open::p; }"),
+        ] {
+            state
+                .index
+                .insert(uri.clone(), IndexEntry::for_test(uri, text));
+        }
+        state.index.get_mut(&open).unwrap().open_editor(Some(1));
+        let admitted = |state: &ServerState| {
+            let mut uris = publication_inputs(state)
+                .0
+                .iter()
+                .map(|document| document.uri().clone())
+                .collect::<Vec<_>>();
+            uris.sort();
+            uris
+        };
+        let parsed = admitted(&state);
+        for uri in [&used, &other] {
+            state.index.get_mut(uri).unwrap().evict_syntax();
+            assert!(state.index[uri].parsed.is_none());
+        }
+        assert_eq!(
+            admitted(&state),
+            parsed,
+            "evicted facts select the same closure"
+        );
+
+        let entry = state.index.get_mut(&other).unwrap();
+        entry.document = state
+            .services
+            .source
+            .revise(&entry.document, "package Other { part q; }");
+        assert_eq!(
+            admitted(&state),
+            vec![open, other, used],
+            "facts of an older revision never decide a newer one"
+        );
     }
 
     #[test]

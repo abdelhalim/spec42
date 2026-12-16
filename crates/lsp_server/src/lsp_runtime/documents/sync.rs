@@ -628,7 +628,12 @@ pub(super) async fn index_catalog_for_search(
     }
     let services = handle.snapshot().services.clone();
     let result = tokio::task::spawn_blocking(move || {
-        parse_scanned_documents(catalog.documents().cloned().collect(), true, &services)
+        parse_scanned_documents(
+            catalog.documents().cloned().collect(),
+            true,
+            true,
+            &services,
+        )
     })
     .await;
     match result {

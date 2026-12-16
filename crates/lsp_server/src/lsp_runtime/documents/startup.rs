@@ -192,8 +192,10 @@ pub(super) async fn run_startup_scan(
         && entries.len() >= util::env_usize("SPEC42_PARALLEL_STARTUP_PARSE_MIN_FILES", 10);
     let parse = Instant::now();
     let syntax_services = services.clone();
+    let retain_syntax = handle.snapshot().workspace_admission
+        != sysml_query::library::WorkspaceAdmissionPolicy::OpenClosure;
     let workspace_entries = match tokio::task::spawn_blocking(move || {
-        parse_scanned_documents(entries, parallel, &syntax_services)
+        parse_scanned_documents(entries, parallel, retain_syntax, &syntax_services)
     })
     .await
     {

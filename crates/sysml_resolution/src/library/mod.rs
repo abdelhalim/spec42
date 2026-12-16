@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use source_identity::{LibraryListingKey, LibrarySourceIdentity, SourceRole};
 use sysml_source::{SourceAuthority, SourceDocument, SourceError, SourceKind};
 
-use crate::syntax::{ParsedSource, SyntaxAuthority, SyntaxClosureFacts};
+use crate::syntax::{ParsedSource, RootNamespaceFacts, SyntaxAuthority, SyntaxClosureFacts};
 
 /// Packages that must accompany any workspace that writes a value-with-unit literal.
 const QUANTITY_UNIT_CLOSURE_PACKAGES: &[&str] = &[
@@ -221,8 +221,9 @@ pub enum WorkspaceAdmissionPolicy {
 /// One source considered by [`select_workspace_closure`].
 #[derive(Debug, Clone, Copy)]
 pub struct WorkspaceClosureCandidate<'a> {
-    /// Syntax for exactly `text`; `None` when unparsed or stale, which admits the source.
-    pub parsed: Option<&'a ParsedSource>,
+    /// [`ParsedSource::root_namespace_facts`] of exactly `text`; `None` when unparsed or stale,
+    /// which admits the source. A host may keep these facts after dropping the tree they came from.
+    pub root_facts: Option<&'a RootNamespaceFacts>,
     /// The current source text, whose names drive the closure.
     pub text: &'a str,
     /// Editor-open or otherwise required source.
@@ -243,18 +244,22 @@ pub fn select_workspace_closure(candidates: &[WorkspaceClosureCandidate<'_>]) ->
     let mut selected = vec![false; candidates.len()];
     let mut queue = VecDeque::new();
     for (index, candidate) in candidates.iter().enumerate() {
-        let facts = candidate.parsed.map(ParsedSource::root_namespace_facts);
-        let always = facts.as_ref().is_none_or(|facts| facts.has_global_members);
+        let facts = candidate.root_facts;
+        let always = facts.is_none_or(|facts| facts.has_global_members);
         if candidate.seed || always {
             selected[index] = true;
             queue.push_back(index);
         }
-        if let Some(facts) = &facts {
+        if let Some(facts) = facts {
             for name in &facts.root_names {
                 by_root.entry(name.clone()).or_default().push(index);
             }
         }
-        root_names.push(facts.map(|facts| facts.root_names).unwrap_or_default());
+        root_names.push(
+            facts
+                .map(|facts| facts.root_names.as_slice())
+                .unwrap_or_default(),
+        );
     }
     let mut expanded = HashSet::<String>::new();
     while let Some(index) = queue.pop_front() {
@@ -1416,11 +1421,15 @@ mod tests {
                 .map(|(text, _)| ("", *text))
                 .collect::<Vec<_>>(),
         );
+        let facts = parsed
+            .iter()
+            .map(ParsedSource::root_namespace_facts)
+            .collect::<Vec<_>>();
         let candidates = sources
             .iter()
-            .zip(&parsed)
-            .map(|((text, seed), parsed)| WorkspaceClosureCandidate {
-                parsed: Some(parsed),
+            .zip(&facts)
+            .map(|((text, seed), facts)| WorkspaceClosureCandidate {
+                root_facts: Some(facts),
                 text,
                 seed: *seed,
             })
@@ -1475,7 +1484,7 @@ mod tests {
     #[test]
     fn workspace_closure_admits_sources_without_current_syntax() {
         let candidates = [WorkspaceClosureCandidate {
-            parsed: None,
+            root_facts: None,
             text: "package Stale;",
             seed: false,
         }];

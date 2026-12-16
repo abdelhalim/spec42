@@ -316,6 +316,21 @@ impl SyntaxAuthority {
         self.parse_with_digest(document.language(), document.digest(), document.content())
     }
 
+    /// The tree for `document` without entering it in the memo: a memo hit, or a parse whose
+    /// tree is released with the returned handle. For hosts that derive a small summary from a
+    /// revision they do not intend to keep, so a bulk scan never holds every tree at once.
+    pub fn parse_unretained(&self, document: &SourceDocument) -> ParsedSource {
+        let identity = (document.language(), document.digest());
+        if let Some(hit) = self.lock().map.get(&identity) {
+            return hit.clone();
+        }
+        ParsedSource::parse_text(
+            document.content().to_owned(),
+            document.digest(),
+            document.language(),
+        )
+    }
+
     /// Prepare and retain matching source/syntax pairs until their owner admits or drops them.
     /// The caller may bound or cooperatively stop the iterator before accepting the batch.
     pub fn prepare<'a>(

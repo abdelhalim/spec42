@@ -1185,7 +1185,7 @@ mod tests {
         )
         .unwrap();
         let parsed_disk =
-            crate::session::parse_scanned_documents(disk_entries, false, &registry.services);
+            crate::session::parse_scanned_documents(disk_entries, false, true, &registry.services);
         let token = replacement.begin_startup().await.unwrap().unwrap();
         replacement
             .ingest_startup_scan(
