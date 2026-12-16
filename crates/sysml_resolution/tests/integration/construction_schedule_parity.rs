@@ -129,3 +129,25 @@ fn a_library_and_workspace_pair_publish_the_same_under_both_schedules() {
     ];
     assert_schedules_agree(&sources);
 }
+
+#[test]
+fn diagnostics_of_several_documents_publish_the_same_under_both_schedules() {
+    let sources: Vec<_> = ["a", "b", "c", "d"]
+        .into_iter()
+        .map(|name| {
+            (
+                format!("memory://workspace/{name}.sysml"),
+                format!("package P_{name} {{ part def Thing; part def Thing; part x : Missing; }}"),
+                SourceKind::Workspace,
+            )
+        })
+        .collect();
+    assert_schedules_agree(&sources);
+    let parallel = publish(&sources, ConstructionSchedule::Parallel);
+    for (identity, _, _) in &sources {
+        assert!(
+            parallel.document_diagnostics(identity).len() >= 2,
+            "every document reports its own diagnostics"
+        );
+    }
+}
