@@ -647,15 +647,44 @@ impl SourceProvider for FilesystemProvider {
                 .respect_project_boundary
                 .then(|| ProjectSourceScope::load(&root))
                 .transpose()?;
+            let in_scope = |path: &Path| {
+                !(self.respect_project_boundary
+                    && discover_project_boundary(path, &root)
+                        .is_some_and(|boundary| boundary.project_root() != root))
+                    && !scope.as_ref().is_some_and(|scope| !scope.includes(path))
+            };
+            let hint_for = |path: &Path| {
+                path.strip_prefix(&root)
+                    .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| path.display().to_string())
+            };
+            if self.max_files_per_root.is_none() {
+                // Boundary checks and reads are independent per path; results are collected in
+                // walk order, so the report is identical to the sequential loop below.
+                use rayon::prelude::*;
+                let results = self
+                    .walk(&root)
+                    .into_par_iter()
+                    .filter(|path| in_scope(path))
+                    .map(|path| {
+                        let admitted = authority
+                            .admit_path(&path, self.kind)
+                            .map(|document| document.with_path_hint(hint_for(&path)));
+                        (path, admitted)
+                    })
+                    .collect::<Vec<_>>();
+                for (path, admitted) in results {
+                    report.candidate_files += 1;
+                    match admitted {
+                        Ok(document) => report.documents.push(document),
+                        Err(error) => report.skipped.push(SkippedSource { path, error }),
+                    }
+                }
+                continue;
+            }
             let mut admitted_here = 0usize;
             for path in self.walk(&root) {
-                if self.respect_project_boundary
-                    && discover_project_boundary(&path, &root)
-                        .is_some_and(|boundary| boundary.project_root() != root)
-                {
-                    continue;
-                }
-                if scope.as_ref().is_some_and(|scope| !scope.includes(&path)) {
+                if !in_scope(&path) {
                     continue;
                 }
                 report.candidate_files += 1;
@@ -672,10 +701,7 @@ impl SourceProvider for FilesystemProvider {
                     });
                     continue;
                 }
-                let hint = path
-                    .strip_prefix(&root)
-                    .map(|relative| relative.to_string_lossy().replace('\\', "/"))
-                    .unwrap_or_else(|_| path.display().to_string());
+                let hint = hint_for(&path);
                 match authority.admit_path(&path, self.kind) {
                     Ok(document) => {
                         report.documents.push(document.with_path_hint(hint));
