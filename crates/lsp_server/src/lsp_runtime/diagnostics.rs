@@ -185,6 +185,22 @@ pub(crate) async fn publish_workspace_diagnostics(
             diagnose_library_paths_enabled(runtime_config),
         )
     };
+    // A partial (open-closure) publication diagnoses only what it admitted. Sources outside it
+    // are not analysed, so publishing their absent diagnostics would masquerade as clean.
+    let docs = if snap.workspace_admission
+        == sysml_query::library::WorkspaceAdmissionPolicy::OpenClosure
+    {
+        let model = snap.session.current();
+        docs.into_iter()
+            .filter(|uri| {
+                model
+                    .document_of(util::normalize_file_uri(uri).as_str())
+                    .is_some()
+            })
+            .collect()
+    } else {
+        docs
+    };
 
     let doc_count = docs.len();
     let mut published_count = 0usize;

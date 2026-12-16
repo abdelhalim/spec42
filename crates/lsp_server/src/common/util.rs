@@ -203,6 +203,13 @@ pub fn symbol_hover_markdown(entry: &SymbolEntry, show_location: bool) -> String
     language_service::symbol_hover_markdown(entry, show_location)
 }
 
+/// Whether the host admits only the open documents' workspace name closure
+/// (`SPEC42_LAZY_WORKSPACE_CLOSURE`). Experimental: publications are explicitly partial, so
+/// workspace-wide queries and diagnostics cover only the admitted sources.
+pub(crate) fn lazy_workspace_closure_enabled() -> bool {
+    env_flag_enabled("SPEC42_LAZY_WORKSPACE_CLOSURE", false)
+}
+
 /// Whether the host was asked to admit whole library trees instead of the import closure.
 ///
 /// Host configuration, read once here: the closure service decides what a workspace needs, and

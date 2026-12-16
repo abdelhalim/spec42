@@ -2655,11 +2655,11 @@ impl WorkspaceHandle {
         open: bool,
         version: Option<i32>,
     ) -> Result<bool, MutatePanicked> {
-        let library = self
+        let (library, rebuild) = self
             .actor
             .mutate_if_changed(move |s| {
                 let Some(entry) = s.index.get_mut(&uri) else {
-                    return Mutation::Unchanged(false);
+                    return Mutation::Unchanged((false, false));
                 };
                 let changed = if open {
                     entry.open_editor(version)
@@ -2668,9 +2668,9 @@ impl WorkspaceHandle {
                 };
                 if !changed {
                     if open && version.is_some() {
-                        return Mutation::Changed(false);
+                        return Mutation::Changed((false, false));
                     }
-                    return Mutation::Unchanged(false);
+                    return Mutation::Unchanged((false, false));
                 }
                 // Only a library file's reporting depends on this; a workspace document is
                 // reported either way, so rebuilding for one would be pure cost.
@@ -2701,12 +2701,22 @@ impl WorkspaceHandle {
                     }
                     s.semantic_revision = s.semantic_revision.wrapping_add(1);
                     s.invalidate_inputs();
+                    return Mutation::Changed((true, true));
                 }
-                Mutation::Changed(library)
+                // An open-closure publication is seeded by the editor-open set, so opening or
+                // closing any workspace document changes its admitted sources.
+                if s.workspace_admission
+                    == sysml_query::library::WorkspaceAdmissionPolicy::OpenClosure
+                {
+                    s.semantic_revision = s.semantic_revision.wrapping_add(1);
+                    s.invalidate_inputs();
+                    return Mutation::Changed((false, true));
+                }
+                Mutation::Changed((false, false))
             })
             .await
             .map(|outcome| outcome.value)?;
-        if library {
+        if rebuild {
             self.request_rebuild();
         }
         Ok(library)

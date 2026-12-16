@@ -138,6 +138,8 @@ pub(crate) struct ServerState {
     /// Immutable inventory owned by the closure authority, admitted at the source barrier.
     pub(crate) library_catalog: Option<sysml_query::library::LibraryCatalog>,
     pub(crate) library_admission: sysml_query::library::LibraryAdmissionPolicy,
+    /// Whether closed workspace sources outside the open documents' name closure are admitted.
+    pub(crate) workspace_admission: sysml_query::library::WorkspaceAdmissionPolicy,
     /// Manifest-owned bindings change only through project rediscovery, not editor defaults.
     pub(crate) library_paths_follow_host_defaults: bool,
     /// The one set of services this host publishes through.
@@ -195,6 +197,11 @@ impl ServerState {
                 sysml_query::library::LibraryAdmissionPolicy::All
             } else {
                 sysml_query::library::LibraryAdmissionPolicy::Referenced
+            },
+            workspace_admission: if crate::common::util::lazy_workspace_closure_enabled() {
+                sysml_query::library::WorkspaceAdmissionPolicy::OpenClosure
+            } else {
+                sysml_query::library::WorkspaceAdmissionPolicy::All
             },
             services,
             session,
@@ -263,6 +270,9 @@ pub(crate) trait DocumentStore {
     fn has_library_catalog(&self) -> bool {
         false
     }
+    fn workspace_admission(&self) -> sysml_query::library::WorkspaceAdmissionPolicy {
+        sysml_query::library::WorkspaceAdmissionPolicy::All
+    }
     /// Documents the editor has open, whose diagnostics are reported whatever their provenance.
     fn is_editor_open(&self, uri: &Url) -> bool {
         self.index()
@@ -274,6 +284,9 @@ pub(crate) trait DocumentStore {
 impl DocumentStore for ServerState {
     fn has_library_catalog(&self) -> bool {
         self.library_catalog.is_some()
+    }
+    fn workspace_admission(&self) -> sysml_query::library::WorkspaceAdmissionPolicy {
+        self.workspace_admission
     }
     fn index(&self) -> &std::collections::HashMap<Url, IndexEntry> {
         &self.index
@@ -353,6 +366,29 @@ pub(crate) fn publication_inputs(
             continue;
         }
         documents.push(entry.document.with_kind(kind));
+    }
+
+    if state.workspace_admission() == sysml_query::library::WorkspaceAdmissionPolicy::OpenClosure {
+        let candidates = documents
+            .iter()
+            .map(|document| {
+                let entry = state.index().get(document.uri());
+                sysml_query::library::WorkspaceClosureCandidate {
+                    parsed: entry
+                        .and_then(|entry| entry.parsed.as_ref())
+                        .filter(|parsed| parsed.digest() == document.digest()),
+                    text: document.content(),
+                    seed: document.kind() != SourceKind::Workspace
+                        || entry.is_none_or(IndexEntry::is_editor_open),
+                }
+            })
+            .collect::<Vec<_>>();
+        let selected = sysml_query::library::select_workspace_closure(&candidates);
+        documents = documents
+            .into_iter()
+            .zip(selected)
+            .filter_map(|(document, selected)| selected.then_some(document))
+            .collect();
     }
 
     // A failed rebuild must not replace the last coherent publication. Readers may continue using
@@ -450,6 +486,51 @@ mod tests {
             vec![opened.clone(), workspace]
         );
         assert_eq!(reported, vec![Box::<str>::from(opened.as_str())]);
+    }
+
+    #[test]
+    fn open_closure_admission_follows_the_editor_open_set() {
+        let mut state = ServerState {
+            workspace_admission: sysml_query::library::WorkspaceAdmissionPolicy::OpenClosure,
+            ..ServerState::default()
+        };
+        let open = Url::parse("file:///ws/open.sysml").unwrap();
+        let used = Url::parse("file:///ws/used.sysml").unwrap();
+        let other = Url::parse("file:///ws/other.sysml").unwrap();
+        for (uri, text) in [
+            (&open, "package Open { part p : Used::U; }"),
+            (&used, "package Used { part def U; }"),
+            (&other, "package Other { part q : Open::p; }"),
+        ] {
+            state
+                .index
+                .insert(uri.clone(), IndexEntry::for_test(uri, text));
+        }
+        let admitted = |state: &ServerState| {
+            let mut uris = publication_inputs(state)
+                .0
+                .iter()
+                .map(|document| document.uri().clone())
+                .collect::<Vec<_>>();
+            uris.sort();
+            uris
+        };
+        assert!(
+            admitted(&state).is_empty(),
+            "no open source seeds the closure"
+        );
+        state.index.get_mut(&open).unwrap().open_editor(Some(1));
+        assert_eq!(admitted(&state), vec![open.clone(), used.clone()]);
+        state.index.get_mut(&other).unwrap().open_editor(Some(1));
+        assert_eq!(
+            admitted(&state),
+            vec![open.clone(), other.clone(), used.clone()]
+        );
+
+        state.workspace_admission = sysml_query::library::WorkspaceAdmissionPolicy::All;
+        state.index.get_mut(&open).unwrap().close_editor();
+        state.index.get_mut(&other).unwrap().close_editor();
+        assert_eq!(admitted(&state), vec![open, other, used]);
     }
 
     #[test]

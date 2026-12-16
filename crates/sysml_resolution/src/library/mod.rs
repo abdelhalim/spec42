@@ -207,6 +207,77 @@ impl LibraryCatalog {
     }
 }
 
+/// Workspace sources a publication admits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorkspaceAdmissionPolicy {
+    /// Every workspace source (the canonical full-workspace contract).
+    #[default]
+    All,
+    /// Only the transitive name closure of the editor-open sources: an explicitly partial
+    /// publication whose diagnostics cover only the admitted sources.
+    OpenClosure,
+}
+
+/// One source considered by [`select_workspace_closure`].
+#[derive(Debug, Clone, Copy)]
+pub struct WorkspaceClosureCandidate<'a> {
+    /// Syntax for exactly `text`; `None` when unparsed or stale, which admits the source.
+    pub parsed: Option<&'a ParsedSource>,
+    /// The current source text, whose names drive the closure.
+    pub text: &'a str,
+    /// Editor-open or otherwise required source.
+    pub seed: bool,
+}
+
+/// The workspace sources that can contribute to resolving `candidates[i]` for every seed `i`.
+///
+/// A source is admitted when it is a seed, when its root names are unreachable by name
+/// (`has_global_members`) or unknown (no current syntax), or when an admitted source may author
+/// one of its root names. Every source sharing a root name is admitted together, so relative
+/// lookup into a root package declared in several sources sees all of them. Name reachability is
+/// a lexical superset, so the closure only ever over-admits. The result is a pure function of the
+/// candidates and does not depend on their order.
+pub fn select_workspace_closure(candidates: &[WorkspaceClosureCandidate<'_>]) -> Vec<bool> {
+    let mut by_root: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut root_names = Vec::with_capacity(candidates.len());
+    let mut selected = vec![false; candidates.len()];
+    let mut queue = VecDeque::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        let facts = candidate.parsed.map(ParsedSource::root_namespace_facts);
+        let always = facts.as_ref().is_none_or(|facts| facts.has_global_members);
+        if candidate.seed || always {
+            selected[index] = true;
+            queue.push_back(index);
+        }
+        if let Some(facts) = &facts {
+            for name in &facts.root_names {
+                by_root.entry(name.clone()).or_default().push(index);
+            }
+        }
+        root_names.push(facts.map(|facts| facts.root_names).unwrap_or_default());
+    }
+    let mut expanded = HashSet::<String>::new();
+    while let Some(index) = queue.pop_front() {
+        let mut reached = crate::syntax::name_token_superset(candidates[index].text)
+            .into_iter()
+            .filter(|name| by_root.contains_key(name))
+            .collect::<Vec<_>>();
+        reached.extend(root_names[index].iter().cloned());
+        for name in reached {
+            if !expanded.insert(name.clone()) {
+                continue;
+            }
+            for &other in &by_root[&name] {
+                if !selected[other] {
+                    selected[other] = true;
+                    queue.push_back(other);
+                }
+            }
+        }
+    }
+    selected
+}
+
 /// The authority over library closure. One per host; the package index is rebuilt only when the
 /// listing under the roots changes.
 #[derive(Debug)]
@@ -1336,5 +1407,78 @@ mod tests {
         assert!(paths(&closure)
             .iter()
             .any(|p| p.ends_with("ScalarValues.sysml")));
+    }
+
+    fn closure_of(sources: &[(&str, bool)]) -> Vec<bool> {
+        let parsed = workspace(
+            &sources
+                .iter()
+                .map(|(text, _)| ("", *text))
+                .collect::<Vec<_>>(),
+        );
+        let candidates = sources
+            .iter()
+            .zip(&parsed)
+            .map(|((text, seed), parsed)| WorkspaceClosureCandidate {
+                parsed: Some(parsed),
+                text,
+                seed: *seed,
+            })
+            .collect::<Vec<_>>();
+        select_workspace_closure(&candidates)
+    }
+
+    /// Names `Unused` only in a comment, a string, a qualified tail and a declared name.
+    const OPEN: &str = "package Open {\n    private import Mid::*;\n    // Unused\n    \
+        doc /* Unused */\n    part p : Mid::M { attribute s = \"Unused\"; }\n    \
+        part r : Mid::Unused;\n    part <'Unused'> Unused;\n}";
+
+    #[test]
+    fn workspace_closure_admits_the_transitive_name_closure_of_seeds_only() {
+        let selected = closure_of(&[
+            (OPEN, true),
+            ("package Mid { part def M :> Leaf::L; }", false),
+            ("#Tag package Leaf { part def L; }", false),
+            // Referenced only from comments, strings, qualified tails and declared names.
+            ("package Unused { part def X; }", false),
+            ("package Other { part q : Open::p; }", false),
+        ]);
+        assert_eq!(selected, vec![true, true, true, false, false]);
+        let mut reversed = closure_of(&[
+            ("package Other { part q : Open::p; }", false),
+            ("package Unused { part def X; }", false),
+            ("#Tag package Leaf { part def L; }", false),
+            ("package Mid { part def M :> Leaf::L; }", false),
+            (OPEN, true),
+        ]);
+        reversed.reverse();
+        assert_eq!(reversed, selected);
+    }
+
+    #[test]
+    fn workspace_closure_admits_every_source_of_a_shared_root_and_global_members() {
+        let selected = closure_of(&[
+            ("package Open { part p : Shared::A; }", true),
+            ("package Shared { part def A; }", false),
+            ("package Shared { part def B; }", false),
+            ("part def RootMember;", false),
+            ("package Unrelated;", false),
+        ]);
+        assert_eq!(selected, vec![true, true, true, true, false]);
+        assert_eq!(
+            closure_of(&[("package Unrelated;", false)]),
+            vec![false],
+            "without seeds only always-reachable sources are admitted"
+        );
+    }
+
+    #[test]
+    fn workspace_closure_admits_sources_without_current_syntax() {
+        let candidates = [WorkspaceClosureCandidate {
+            parsed: None,
+            text: "package Stale;",
+            seed: false,
+        }];
+        assert_eq!(select_workspace_closure(&candidates), vec![true]);
     }
 }

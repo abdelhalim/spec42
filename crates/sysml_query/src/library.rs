@@ -13,7 +13,8 @@ use crate::source::{SourceDocument, SourceError, SourceKind, SourceService, Url}
 use crate::syntax::{ParsedSource, SyntaxService};
 
 pub use sysml_resolution::library::{
-    LibraryAdmissionPolicy, LibraryCatalog, LibraryClosure, LibraryClosureOptions, LibraryRoot,
+    select_workspace_closure, LibraryAdmissionPolicy, LibraryCatalog, LibraryClosure,
+    LibraryClosureOptions, LibraryRoot, WorkspaceAdmissionPolicy, WorkspaceClosureCandidate,
 };
 
 /// Handle on the library-closure authority. Cheap to clone; all clones share one index.

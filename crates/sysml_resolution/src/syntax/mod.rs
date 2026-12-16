@@ -35,6 +35,242 @@ fn top_level_package_names(document: &ParsedDocument) -> Vec<String> {
         .collect()
 }
 
+/// What workspace-closure admission asks of a source's root namespace.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RootNamespaceFacts {
+    /// Decoded first segment of every root package, library package and namespace name, plus
+    /// their short names: the names other sources can use to reach this source's content.
+    pub root_names: Vec<String>,
+    /// Root members, root imports, or unnamed root wrappers. Their names are not reachable
+    /// through a root name, so closure admission must treat the source as always reachable.
+    pub has_global_members: bool,
+}
+
+fn root_namespace_facts(document: &ParsedDocument) -> RootNamespaceFacts {
+    let mut facts = RootNamespaceFacts::default();
+    for element in &document.elements {
+        let identification = match &element.value {
+            RootElement::Package(package) => &package.value.identification,
+            RootElement::LibraryPackage(package) => &package.value.identification,
+            RootElement::Namespace(namespace) => &namespace.value.identification,
+            // A body-less `#Tag` prefixes the next root declaration and declares no name; its
+            // reference is already in the source's token superset.
+            RootElement::Member(member)
+                if matches!(
+                    &member.value,
+                    sysml_v2_parser::ast::PackageBodyElement::MetadataKeywordUsage(usage)
+                        if usage.value.body.is_none()
+                ) =>
+            {
+                continue;
+            }
+            RootElement::Member(_) | RootElement::Import(_) => {
+                facts.has_global_members = true;
+                continue;
+            }
+        };
+        let mut named = false;
+        if let Some(short) = identification
+            .short_name
+            .and_then(|name| document.decoded_declaration_name(name))
+        {
+            facts.root_names.push(short.into_owned());
+            named = true;
+        }
+        let first = match identification.name.as_ref() {
+            Some(NamespaceName::Simple(name)) => document
+                .decoded_declaration_name(*name)
+                .map(|name| name.into_owned()),
+            Some(NamespaceName::Qualified(name)) => document
+                .qualified_declaration_name(*name)
+                .and_then(|view| view.segment_decoded_text(0).map(|name| name.into_owned())),
+            None => None,
+        };
+        match first {
+            Some(name) => facts.root_names.push(name),
+            None if !named => facts.has_global_members = true,
+            None => {}
+        }
+    }
+    facts
+}
+
+/// Keywords whose next name (and `<short>` name) is the declared name, never a reference.
+/// Referencing keywords (`connect`, `flow`, `bind`, `allocate`, `perform x`, `exhibit x`, ...)
+/// must never appear here.
+const DECLARATION_KEYWORDS: &[&str] = &[
+    "package",
+    "def",
+    "part",
+    "attribute",
+    "item",
+    "port",
+    "action",
+    "state",
+    "requirement",
+    "constraint",
+    "calc",
+    "view",
+    "viewpoint",
+    "rendering",
+    "enum",
+    "occurrence",
+    "connection",
+    "interface",
+    "allocation",
+    "analysis",
+    "verification",
+    "case",
+    "concern",
+    "alias",
+    "ref",
+];
+
+/// A lexical superset of the first segment of every name a source can reference: basic-name
+/// tokens and decoded single-line `'…'` names outside comments and string literals, excluding
+/// segments after `::` / `.` (reached through their qualifier's source) and the declared name
+/// after a declaration keyword. Workspace closure admission only needs "may this source name X";
+/// a superset admits extra sources and never drops a referenced one. The pinned grammar exposes
+/// no reference iterator, so this is a lexical fact answered behind the syntax authority, like
+/// `uses_unit_literals`.
+pub fn name_token_superset(source: &str) -> std::collections::HashSet<String> {
+    let bytes = source.as_bytes();
+    let mut names = std::collections::HashSet::new();
+    let mut i = 0usize;
+    // After a declaration keyword: the next name is declared, not referenced.
+    let mut declaring = false;
+    // After `::` or a member `.`: the next name is a qualified tail.
+    let mut qualified = false;
+    // Inside a declaration's `<short>` name.
+    let mut short = false;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if byte.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if byte == b'/' && bytes.get(i + 1) == Some(&b'/') && bytes.get(i + 2) != Some(&b'*') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if byte == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i < bytes.len() && !(bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/')) {
+                i += 1;
+            }
+            i += 2;
+            continue;
+        }
+        if byte == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            // `//*` note: lexed as code (a superset) rather than guessing its extent.
+            i += 2;
+            continue;
+        }
+        if byte == b'"' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += if bytes[i] == b'\\' { 2 } else { 1 };
+            }
+            i += 1;
+            declaring = false;
+            qualified = false;
+            short = false;
+            continue;
+        }
+        let name = if byte.is_ascii_alphabetic() || byte == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            Some((source[start..i].to_string(), true))
+        } else if byte == b'\'' {
+            let mut j = i + 1;
+            let mut escaped = false;
+            while j < bytes.len() && bytes[j] != b'\n' && bytes[j] != b'\'' {
+                if bytes[j] == b'\\' && j + 1 < bytes.len() && bytes[j + 1] != b'\n' {
+                    escaped = true;
+                    j += 1;
+                }
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'\'' {
+                let inner = &source[i + 1..j];
+                i = j + 1;
+                Some((
+                    if escaped {
+                        inner.replace("\\'", "'").replace("\\\\", "\\")
+                    } else {
+                        inner.to_string()
+                    },
+                    false,
+                ))
+            } else {
+                i += 1;
+                None
+            }
+        } else {
+            None
+        };
+        match name {
+            Some((name, basic)) => {
+                if short {
+                    // The short name itself; the name after `>` is still declared.
+                } else if basic && DECLARATION_KEYWORDS.contains(&name.as_str()) {
+                    declaring = true;
+                } else if declaring || qualified {
+                    declaring = false;
+                } else {
+                    names.insert(name);
+                }
+                qualified = false;
+            }
+            None if byte == b'\'' => {
+                declaring = false;
+                qualified = false;
+                short = false;
+            }
+            None => {
+                let next = bytes.get(i + 1).copied();
+                if byte == b':' && next == Some(b':') && bytes.get(i + 2) != Some(&b'>') {
+                    qualified = true;
+                    i += 2;
+                    continue;
+                }
+                if byte == b'.' && next != Some(b'.') && (i == 0 || bytes[i - 1] != b'.') {
+                    qualified = true;
+                    i += 1;
+                    continue;
+                }
+                // `<short>` after a declaration keyword is declared too, as is the name after it.
+                if byte == b'<' && declaring && !short {
+                    short = true;
+                    i += 1;
+                    continue;
+                }
+                if byte == b'>' && short {
+                    short = false;
+                    i += 1;
+                    continue;
+                }
+                declaring = false;
+                short = false;
+                qualified = false;
+                if byte >= 0x80 {
+                    // Skip the remaining bytes of a non-ASCII character.
+                    i += 1;
+                    while i < bytes.len() && (bytes[i] & 0xC0) == 0x80 {
+                        i += 1;
+                    }
+                    continue;
+                }
+                i += 1;
+            }
+        }
+    }
+    names
+}
 fn declaration_name(
     document: &ParsedDocument,
     identification: &QualifiedIdentification,
@@ -55,6 +291,29 @@ mod tests {
 
     fn parse(text: &str) -> ParsedSource {
         SyntaxAuthority::new().parse_text(text)
+    }
+
+    #[test]
+    fn closure_name_tokens_keep_references_and_drop_comments_tails_and_declared_names() {
+        let tokens = name_token_superset(
+            "// it's Comment\npart def <'D1'> Declared :> Base { \
+             attribute a ::> 'Quoted Ref' [0..Upper]; ref r = A::Tail.member; \
+             doc /* Block */ attribute s = \"Str\"; }",
+        );
+        for kept in ["Base", "Quoted Ref", "Upper", "A", "doc"] {
+            assert!(
+                tokens.contains(kept),
+                "{kept} must stay reachable: {tokens:?}"
+            );
+        }
+        for dropped in [
+            "Comment", "it", "D1", "Declared", "a", "r", "s", "Tail", "member", "Block", "Str",
+        ] {
+            assert!(
+                !tokens.contains(dropped),
+                "{dropped} is not a reference: {tokens:?}"
+            );
+        }
     }
 
     #[test]
@@ -469,6 +728,11 @@ impl ParsedSource {
     /// Everything library-closure resolution needs about this source, from one parsed tree.
     pub fn closure_facts(&self) -> SyntaxClosureFacts {
         closure_targets::closure_facts(self.inner())
+    }
+
+    /// The root names this source declares, for workspace-closure admission.
+    pub fn root_namespace_facts(&self) -> RootNamespaceFacts {
+        root_namespace_facts(self.inner())
     }
 }
 
