@@ -133,10 +133,15 @@ pub(crate) struct SuccessionEndMultiplicities {
 impl SuccessionEndMultiplicities {
     /// The fact for a succession's authored end multiplicities, or `None` when neither end has one.
     pub(crate) fn authored(
-        source: Option<MultiplicityRecord>,
-        target: Option<MultiplicityRecord>,
+        source: Option<Box<MultiplicityRecord>>,
+        target: Option<Box<MultiplicityRecord>>,
     ) -> Option<Box<Self>> {
-        (source.is_some() || target.is_some()).then(|| Box::new(Self { source, target }))
+        (source.is_some() || target.is_some()).then(|| {
+            Box::new(Self {
+                source: source.map(|record| *record),
+                target: target.map(|record| *record),
+            })
+        })
     }
 }
 
@@ -389,14 +394,14 @@ pub(crate) struct DeclarationFacts {
     pub(crate) portion_kind: Option<PortionKind>,
     pub(crate) direction: Option<ParameterDirection>,
     /// The Feature's own multiplicity (`[m]` after its declared name or typing).
-    pub(crate) multiplicity: Option<MultiplicityRecord>,
+    pub(crate) multiplicity: Option<Box<MultiplicityRecord>>,
     /// The cross multiplicity a connector end authors (KerML/SysML `ConnectorEnd`:
     /// `OwnedCrossMultiplicityMember? (declaredName 'references')? OwnedReferenceSubsetting`),
     /// e.g. the `[0..*]` of `from [0..*] x references y`. It constrains the end's cross feature
     /// (how many values the end has for fixed values of the other ends), not the end Feature, whose
     /// own multiplicity is never authored in this production, so it is kept apart from
     /// `multiplicity`.
-    pub(crate) cross_multiplicity: Option<MultiplicityRecord>,
+    pub(crate) cross_multiplicity: Option<Box<MultiplicityRecord>>,
     /// The owned reference subsetting of a short `render target` member. `None` means an inline
     /// `render rendering` declaration for members with the ViewRendering role.
     pub(crate) view_rendering_reference: Option<AuthoredReferenceId>,
@@ -751,7 +756,7 @@ pub(crate) struct MetadataAnnotationRecord {
 /// authored form remains distinguishable.
 pub(crate) fn multiplicity_facts(
     multiplicity: Option<&Node<Multiplicity>>,
-) -> Option<MultiplicityRecord> {
+) -> Option<Box<MultiplicityRecord>> {
     let multiplicity = multiplicity?;
     let site = |bound: &Node<Expression>| {
         let mut operands = Vec::new();
@@ -766,7 +771,7 @@ pub(crate) fn multiplicity_facts(
     let authored_upper = multiplicity.value.upper.as_ref();
     let authored_lower = multiplicity.value.lower.as_deref();
     let upper = multiplicity_bound(authored_upper);
-    Some(MultiplicityRecord {
+    Some(Box::new(MultiplicityRecord {
         lower: authored_lower.map_or(upper, multiplicity_bound),
         upper,
         span: multiplicity.value.span,
@@ -774,7 +779,7 @@ pub(crate) fn multiplicity_facts(
             lower: authored_lower.map(site),
             upper: site(authored_upper),
         }),
-    })
+    }))
 }
 
 pub(crate) fn multiplicity_bound(expression: &Node<Expression>) -> MultiplicityBound {

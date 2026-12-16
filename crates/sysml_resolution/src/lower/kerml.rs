@@ -923,7 +923,7 @@ impl SemanticModelBuilder {
 /// lowered as its own end feature carrying the multiplicity, so it contributes nothing here.
 pub(crate) fn kerml_bare_end_multiplicity(
     end: &Node<KermlConnectorEnd>,
-) -> Option<MultiplicityRecord> {
+) -> Option<Box<MultiplicityRecord>> {
     if end.value.declared_name.is_some() {
         return None;
     }
