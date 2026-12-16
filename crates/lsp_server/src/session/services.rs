@@ -108,7 +108,17 @@ pub(crate) fn parse_scanned_documents(
     if !parallel_enabled || documents.len() < 2 {
         return documents.into_iter().map(entry).collect();
     }
-    documents.into_par_iter().map(entry).collect()
+    // Largest first, so the longest parses start early instead of becoming the tail; the
+    // result keeps the input order.
+    let mut indexed: Vec<(usize, SourceDocument)> = documents.into_iter().enumerate().collect();
+    indexed.sort_by_key(|(index, document)| (std::cmp::Reverse(document.content().len()), *index));
+    let mut parsed: Vec<(usize, ParsedScanEntry)> = indexed
+        .into_par_iter()
+        .with_max_len(1)
+        .map(|(index, document)| (index, entry(document)))
+        .collect();
+    parsed.sort_unstable_by_key(|(index, _)| *index);
+    parsed.into_iter().map(|(_, entry)| entry).collect()
 }
 
 /// Admit desired source immediately. The bounded analysis worker owns parsing and publication.
