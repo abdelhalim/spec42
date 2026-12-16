@@ -186,7 +186,6 @@ fn baseline(sources: &SourceAuthority) -> Vec<SourceDocument> {
 
 struct Step {
     label: &'static str,
-    expected_lowered: usize,
     documents: Vec<SourceDocument>,
 }
 
@@ -199,28 +198,24 @@ fn edit_sequence(sources: &SourceAuthority) -> Vec<Step> {
     let mut steps = Vec::new();
     steps.push(Step {
         label: "baseline",
-        expected_lowered: 0,
         documents: documents.clone(),
     });
 
     documents = replace_uri(sources, &documents, FLEET_URI, FLEET_COMMENTED);
     steps.push(Step {
         label: "comment-only-on-fleet",
-        expected_lowered: 1,
         documents: documents.clone(),
     });
 
     documents = replace_uri(sources, &documents, FLEET_URI, FLEET_UNRESOLVED);
     steps.push(Step {
         label: "unresolved-type-on-fleet",
-        expected_lowered: 1,
         documents: documents.clone(),
     });
 
     documents = replace_uri(sources, &documents, FLEET_URI, FLEET);
     steps.push(Step {
         label: "revert-fleet-to-baseline",
-        expected_lowered: 1,
         documents: documents.clone(),
     });
 
@@ -233,14 +228,12 @@ fn edit_sequence(sources: &SourceAuthority) -> Vec<Step> {
     );
     steps.push(Step {
         label: "add-driver",
-        expected_lowered: 1,
         documents: documents.clone(),
     });
 
     documents = remove_uri(&documents, DRIVER_URI);
     steps.push(Step {
         label: "remove-driver",
-        expected_lowered: 0,
         documents,
     });
 
@@ -273,7 +266,7 @@ fn report_step(label: &str, publication: &PublishedResolution) -> String {
 ///
 /// This test does not check how many documents were relowered: that is a memo-policy fact, not a
 /// correctness fact, and is asserted on its own below by
-/// `an_edit_sequence_lowers_only_the_changed_documents` so a smarter memo cannot fail this test
+/// `an_edit_sequence_lowers_every_workspace_document` so a smarter memo cannot fail this test
 /// even though warm and cold still agree.
 #[test]
 fn an_edit_sequence_agrees_warm_and_cold() {
@@ -311,15 +304,14 @@ fn an_edit_sequence_agrees_warm_and_cold() {
     insta::assert_snapshot!(report);
 }
 
-/// The reuse contract for the memo: a one-document edit lowers that document and no other.
+/// The reuse contract for the memo: workspace products are not retained beside the frozen
+/// storage, so every build lowers every workspace document and reuses none.
 ///
 /// This is a memo-policy fact rather than a correctness fact -- see
 /// `an_edit_sequence_agrees_warm_and_cold` above, which asserts warm/cold parity without
-/// depending on these counts. A future memo that, say, recognized a reverted document as
-/// bit-identical to a prior lowering would change what this test expects without changing
-/// whether warm and cold agree.
+/// depending on these counts.
 #[test]
-fn an_edit_sequence_lowers_only_the_changed_documents() {
+fn an_edit_sequence_lowers_every_workspace_document() {
     let sources = SourceAuthority::new();
     let warm = authority();
     let steps = edit_sequence(&sources);
@@ -333,10 +325,12 @@ fn an_edit_sequence_lowers_only_the_changed_documents() {
             .build_measured()
             .unwrap_or_else(|error| panic!("{}: warm publication: {error}", step.label));
         assert_eq!(
-            measurements.documents_lowered, step.expected_lowered,
-            "{}: expected {} document(s) lowered, got {}",
-            step.label, step.expected_lowered, measurements.documents_lowered
+            measurements.documents_lowered,
+            step.documents.len(),
+            "{}: every workspace document is lowered",
+            step.label
         );
+        assert_eq!(measurements.documents_reused, 0, "{}", step.label);
     }
 }
 

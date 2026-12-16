@@ -12,12 +12,19 @@
 //! The memo therefore holds the documents of the most recent build (plus anything a concurrently
 //! running newer build has added), not a growing history: a document dropped from the source set
 //! is gone one build later, and a superseded revision of an edited document is gone immediately.
+//!
+//! **Retention.** Only library documents (every role except [SourceRole::Workspace]) are
+//! retained. The library stratum and every workspace build that follows it splice the same
+//! library documents, so their products are reused on every build. A workspace product is
+//! relocated into the frozen storage, so retaining it would hold a second copy of the workspace
+//! for the whole session (about 10 bytes per source byte) to save a lowering walk that costs
+//! about 4% of a rebuild. Workspace documents are therefore lowered by every build that admits them.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use source_identity::{ContentDigest, SourceLanguage};
+use source_identity::{ContentDigest, SourceLanguage, SourceRole};
 use sysml_v2_parser::ParsedDocument;
 
 use crate::lower::document::{lower_document, LoweredDocument};
@@ -51,12 +58,14 @@ impl LoweringMemo {
     }
 
     /// The product for `(language, digest)`, from the memo or from one lowering of `parsed`.
+    /// Only a library `role` is looked up or stored; see the module's retention rule.
     ///
     /// Returns whether the product was reused. The walk runs outside the lock, so two builds that
     /// miss on the same document lower it twice and store one product rather than serialising;
     /// lowering is a pure function of content, so the two products are equal.
     pub(crate) fn lower(
         &self,
+        role: SourceRole,
         language: SourceLanguage,
         digest: ContentDigest,
         generation: MemoGeneration,
@@ -64,6 +73,12 @@ impl LoweringMemo {
     ) -> Result<(Arc<LoweredDocument>, bool), ConstructionError> {
         if parsed.name_language != crate::syntax::parser_name_language(language) {
             return Err(ConstructionError::InvalidParserReference);
+        }
+        if role == SourceRole::Workspace {
+            return Ok((
+                Arc::new(lower_document(Arc::clone(parsed), language)?),
+                false,
+            ));
         }
         if let Some(hit) = self.touch((language, digest), generation) {
             return Ok((hit, true));
@@ -142,11 +157,23 @@ mod tests {
         let generation = memo.begin();
 
         let (kerml, reused) = memo
-            .lower(SourceLanguage::KerML, digest, generation, &kerml_parsed)
+            .lower(
+                SourceRole::Library,
+                SourceLanguage::KerML,
+                digest,
+                generation,
+                &kerml_parsed,
+            )
             .unwrap();
         assert!(!reused);
         let (sysml, reused) = memo
-            .lower(SourceLanguage::SysML, digest, generation, &parsed)
+            .lower(
+                SourceRole::Library,
+                SourceLanguage::SysML,
+                digest,
+                generation,
+                &parsed,
+            )
             .unwrap();
         assert!(!reused);
         assert_eq!(memo.len(), 2);
@@ -157,9 +184,50 @@ mod tests {
         assert_eq!(metadata_kinds(&sysml), [DeclarationKind::MetadataUsage]);
 
         let (again, reused) = memo
-            .lower(SourceLanguage::KerML, digest, generation, &kerml_parsed)
+            .lower(
+                SourceRole::Library,
+                SourceLanguage::KerML,
+                digest,
+                generation,
+                &kerml_parsed,
+            )
             .unwrap();
         assert!(reused);
         assert!(Arc::ptr_eq(&again, &kerml));
+    }
+
+    /// A workspace product is relocated into the frozen storage, so the memo never keeps a
+    /// second copy of it: every admission lowers it again and nothing is stored.
+    #[test]
+    fn workspace_documents_are_not_retained() {
+        let text = "package P { part def A; }";
+        let parsed = Arc::new(sysml_v2_parser::parse_for_editor(text).document);
+        let digest = ContentDigest::of_bytes(text.as_bytes());
+        let memo = LoweringMemo::new();
+        let generation = memo.begin();
+        for _ in 0..2 {
+            let (_, reused) = memo
+                .lower(
+                    SourceRole::Workspace,
+                    SourceLanguage::SysML,
+                    digest,
+                    generation,
+                    &parsed,
+                )
+                .unwrap();
+            assert!(!reused);
+        }
+        assert_eq!(memo.len(), 0);
+        let (_, reused) = memo
+            .lower(
+                SourceRole::Library,
+                SourceLanguage::SysML,
+                digest,
+                generation,
+                &parsed,
+            )
+            .unwrap();
+        assert!(!reused);
+        assert_eq!(memo.len(), 1);
     }
 }

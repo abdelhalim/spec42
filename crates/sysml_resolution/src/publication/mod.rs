@@ -208,8 +208,8 @@ pub struct PublicationAuthority {
     library: Mutex<Option<CachedLibraryStratum>>,
     /// At most one in-flight prewarm; a publication needing the same key waits for it.
     pending: Mutex<Option<Arc<PendingStratum>>>,
-    /// Phase 2's memo: one lowering product per admitted document, keyed by content digest at
-    /// every provenance rather than only at the library boundary. Owned here so it is reached
+    /// Phase 2's memo: one lowering product per admitted library document, keyed by content digest.
+    /// Workspace documents are not retained (see the memo's retention rule). Owned here so it is reached
     /// only through this handle, and so its lifetime is the host session's.
     lowering: Arc<LoweringMemo>,
 }
@@ -880,8 +880,13 @@ mod tests {
     }
 
     #[test]
-    fn the_lowering_memo_holds_the_last_publication_and_no_history() {
+    fn the_lowering_memo_holds_only_the_last_publications_libraries() {
         let authority = authority();
+        let library = document(
+            "memory://library/lib.sysml",
+            "standard library package Lib { part def L; }",
+            SourceKind::StandardLibrary,
+        );
         let stable = document(
             "memory://workspace/stable.sysml",
             "package Stable { part def S; }",
@@ -894,33 +899,31 @@ mod tests {
                 SourceKind::Workspace,
             )
         };
-        let (_, first) = authority
-            .prepare(&[stable.clone(), edited(0)], [])
-            .unwrap()
-            .build_measured()
-            .unwrap();
-        assert_eq!(first.documents_lowered, 2);
-        assert_eq!(first.documents_reused, 0);
-        assert_eq!(authority.lowering.len(), 2);
+        for revision in 0..2 {
+            let (_, measured) = authority
+                .prepare(&[library.clone(), stable.clone(), edited(revision)], [])
+                .unwrap()
+                .build_measured()
+                .unwrap();
+            assert_eq!(
+                measured.documents_lowered, 2,
+                "workspace documents are lowered by every build"
+            );
+            assert_eq!(
+                measured.documents_reused, 1,
+                "the stratum's library lowering"
+            );
+            assert_eq!(
+                authority.lowering.len(),
+                1,
+                "workspace products are never retained beside the frozen storage"
+            );
+        }
 
-        let (_, second) = authority
-            .prepare(&[stable.clone(), edited(1)], [])
-            .unwrap()
-            .build_measured()
-            .unwrap();
-        assert_eq!(second.documents_lowered, 1, "only the edited document");
-        assert_eq!(second.documents_reused, 1);
-        assert_eq!(
-            authority.lowering.len(),
-            2,
-            "the superseded revision is evicted rather than accumulated"
-        );
-
-        // Dropping a document from the source set drops its entry one build later.
+        // Dropping the library from the source set drops its entry one build later.
         authority.publish(&[stable], []).unwrap();
-        assert_eq!(authority.lowering.len(), 1);
+        assert_eq!(authority.lowering.len(), 0);
     }
-
     #[test]
     fn library_construction_failure_is_explicit_and_never_flattened() {
         let authority = authority();

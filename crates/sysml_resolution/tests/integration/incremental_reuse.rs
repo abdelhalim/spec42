@@ -116,7 +116,7 @@ fn a_warm_relink_of_a_multi_document_workspace_is_the_cold_publication() {
 }
 
 #[test]
-fn one_edited_document_is_the_only_document_lowered() {
+fn library_lowerings_are_reused_and_workspace_documents_are_lowered_by_every_build() {
     let sources = SourceAuthority::new();
     let warm = authority();
     let first = synthetic_workspace(&sources, 0);
@@ -133,28 +133,19 @@ fn one_edited_document_is_the_only_document_lowered() {
     );
     assert_eq!(cold.documents_lowered, first.len() - 1);
 
+    // A workspace product is relocated into the frozen storage, so the memo does not keep a
+    // second copy: an edit, and even an unchanged republication, lowers the workspace again.
     let edited = synthetic_workspace(&sources, 1);
-    let (_, measurements) = warm
-        .prepare(&edited, [])
-        .expect("prepare")
-        .build_measured()
-        .expect("warm publication");
-    assert_eq!(
-        measurements.documents_lowered, 1,
-        "one edited document costs one lowering"
-    );
-    assert_eq!(measurements.documents_reused, edited.len() - 1);
-
-    // Republishing the same sources lowers nothing at all.
-    let (_, unchanged) = warm
-        .prepare(&edited, [])
-        .expect("prepare")
-        .build_measured()
-        .expect("republication");
-    assert_eq!(unchanged.documents_lowered, 0);
-    assert_eq!(unchanged.documents_reused, edited.len());
+    for _ in 0..2 {
+        let (_, measurements) = warm
+            .prepare(&edited, [])
+            .expect("prepare")
+            .build_measured()
+            .expect("warm publication");
+        assert_eq!(measurements.documents_lowered, edited.len() - 1);
+        assert_eq!(measurements.documents_reused, 1);
+    }
 }
-
 #[test]
 fn an_edit_that_is_reverted_is_the_cold_publication_again() {
     let sources = SourceAuthority::new();
@@ -239,10 +230,11 @@ fn a_warm_relink_of_the_examples_corpus_is_the_cold_publication() {
         .build_measured()
         .expect("warm publication");
     assert_eq!(
-        measurements.documents_lowered, 1,
-        "one keystroke in the examples corpus lowers one document"
+        measurements.documents_lowered,
+        edited.len(),
+        "workspace documents are lowered by every build"
     );
-    assert_eq!(measurements.documents_reused, edited.len() - 1);
+    assert_eq!(measurements.documents_reused, 0);
 
     assert_warm_matches_cold(&warm, &edited);
 }

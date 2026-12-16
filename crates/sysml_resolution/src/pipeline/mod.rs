@@ -181,9 +181,15 @@ impl SemanticModelBuildCoordinator {
             .iter()
             .map(|document| document.identity.as_ref())
             .collect();
+        let document_roles: Vec<_> = builder
+            .documents
+            .iter()
+            .map(|document| document.role)
+            .collect();
         let products = lower_documents(
             &documents,
             &document_identities,
+            &document_roles,
             memo,
             generation,
             schedule,
@@ -299,6 +305,7 @@ fn lower_documents(
         Arc<ParsedDocument>,
     )],
     document_identities: &[&str],
+    document_roles: &[SourceRole],
     memo: Option<&LoweringMemo>,
     generation: Option<crate::lower::memo::MemoGeneration>,
     schedule: BuildSchedule,
@@ -312,7 +319,13 @@ fn lower_documents(
     )| {
         controls.checkpoint(crate::ConstructionPhase::Lowering)?;
         match (memo, generation) {
-            (Some(memo), Some(generation)) => memo.lower(*language, *digest, generation, parsed),
+            (Some(memo), Some(generation)) => memo.lower(
+                document_roles[document.index()],
+                *language,
+                *digest,
+                generation,
+                parsed,
+            ),
             _ => crate::lower::document::lower_document(Arc::clone(parsed), *language)
                 .map(|lowered| (Arc::new(lowered), false)),
         }
