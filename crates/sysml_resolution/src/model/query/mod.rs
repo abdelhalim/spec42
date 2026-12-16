@@ -851,9 +851,16 @@ impl ResolvedSemanticModel {
             }
             ids.extend(self.qualified_members(scopes[0]));
         } else {
+            let scopes = crate::resolve::names::EffectiveScopes::new(
+                &self.direct_names,
+                &self.effective_imports,
+                &self.resolution.inherited_names,
+            );
+            let mut members = Vec::new();
             let mut scope = owner;
             loop {
-                ids.extend_from_slice(self.effective_scopes.members(scope));
+                scopes.members_into(scope, &mut members);
+                ids.extend_from_slice(&members);
                 let Some(current) = scope else {
                     break;
                 };
