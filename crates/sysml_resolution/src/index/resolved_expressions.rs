@@ -71,7 +71,7 @@ impl ResolvedExpressionRow {
 /// Every declaration's resolved expression tree, indexed by declaration ordinal.
 #[derive(Debug)]
 pub(crate) struct ResolvedExpressionIndex {
-    pub(crate) rows: Box<[Option<ResolvedExpressionRow>]>,
+    pub(crate) rows: Box<[Option<Box<ResolvedExpressionRow>>]>,
     /// Each Function's or Expression's result expression
     /// ([`crate::lower::storage::SemanticModelStorage::result_expression_of`]): the owner's
     /// expression body is that element's row.
@@ -174,7 +174,7 @@ impl ResolvedExpressionIndex {
         schedule: BuildSchedule,
     ) -> Result<Self, ResolutionError> {
         let count = inputs.storage.declarations.len();
-        let mut rows: Vec<Option<ResolvedExpressionRow>> =
+        let mut rows: Vec<Option<Box<ResolvedExpressionRow>>> =
             std::iter::repeat_with(|| None).take(count).collect();
         let mut role_references = RoleReferenceIndex::new();
         for (index, reference) in inputs.storage.references.iter().enumerate() {
@@ -253,7 +253,7 @@ impl ResolvedExpressionIndex {
                 &role_references,
             );
             if let Some(slot) = rows.get_mut(declaration.index()) {
-                *slot = Some(row);
+                *slot = Some(Box::new(row));
             }
         }
 
@@ -261,10 +261,10 @@ impl ResolvedExpressionIndex {
         let bodies = inputs.storage.value_expressions();
         let body = |declaration: DeclarationId| -> Option<&ResolvedExpressionRow> {
             rows.get(declaration.index())
-                .and_then(Option::as_ref)
+                .and_then(Option::as_deref)
                 .or_else(|| {
                     let expression = bodies.get(declaration.index()).copied().flatten()?;
-                    rows.get(expression.index()).and_then(Option::as_ref)
+                    rows.get(expression.index()).and_then(Option::as_deref)
                 })
         };
         // Retain only substitution identities an expression can actually consume. Scope
@@ -539,7 +539,7 @@ impl ResolvedExpressionIndex {
     pub(crate) fn row(&self, declaration: DeclarationId) -> Option<&ResolvedExpressionRow> {
         self.rows
             .get(declaration.index())
-            .and_then(|row| row.as_ref())
+            .and_then(|row| row.as_deref())
     }
 
     /// The expression body of `declaration`: its own row, or for a Function or Expression the
@@ -608,11 +608,11 @@ impl ResolvedExpressionIndex {
 }
 
 fn body_row<'a>(
-    rows: &'a [Option<ResolvedExpressionRow>],
+    rows: &'a [Option<Box<ResolvedExpressionRow>>],
     bodies: &[Option<DeclarationId>],
     declaration: DeclarationId,
 ) -> Option<&'a ResolvedExpressionRow> {
-    let row = |declaration: DeclarationId| rows.get(declaration.index()).and_then(Option::as_ref);
+    let row = |declaration: DeclarationId| rows.get(declaration.index()).and_then(Option::as_deref);
     row(declaration).or_else(|| row(bodies.get(declaration.index()).copied().flatten()?))
 }
 
