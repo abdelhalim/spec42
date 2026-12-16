@@ -84,7 +84,7 @@ impl WorkspaceSnapshot for ServerStateSnapshot<'_> {
     }
 
     fn symbol_table(&self) -> &[SymbolEntry] {
-        &self.state.semantic_symbols
+        self.state.semantic_symbols.entries()
     }
 
     fn index_uris(&self) -> Vec<Url> {

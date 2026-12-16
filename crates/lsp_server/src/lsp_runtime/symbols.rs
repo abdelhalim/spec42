@@ -21,8 +21,11 @@ pub(crate) fn build_code_lens(
     perf_logging_enabled: bool,
 ) -> Vec<CodeLens> {
     let started_at = Instant::now();
+    // A logging count must not build the lazy workspace symbol projection.
     let indexed_symbols = state
         .semantic_symbols
+        .materialized()
+        .unwrap_or_default()
         .iter()
         .filter(|s| s.uri == *uri_norm)
         .count();

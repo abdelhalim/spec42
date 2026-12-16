@@ -189,7 +189,7 @@ pub(crate) struct ServerState {
     pub(crate) published_index: Arc<std::collections::HashMap<Url, IndexEntry>>,
     pub(crate) published_library_paths: Arc<[Url]>,
     /// Presentation projection derived only from `session.current()` at the admission barrier.
-    pub(crate) semantic_symbols: Arc<[SymbolEntry]>,
+    pub(crate) semantic_symbols: Arc<SemanticSymbols>,
     /// Parser-recovery search entries for documents deliberately excluded from publication.
     pub(crate) recovery_search_symbols: Arc<Vec<SymbolEntry>>,
     /// Last explicitly observed construction failure. The last good model remains readable.
@@ -242,7 +242,7 @@ impl ServerState {
             index: std::collections::HashMap::new(),
             published_index: Arc::default(),
             published_library_paths: Arc::default(),
-            semantic_symbols: Arc::from([]),
+            semantic_symbols: Arc::default(),
             recovery_search_symbols: Arc::default(),
             publication_failure: None,
         }
@@ -462,16 +462,64 @@ pub(crate) fn workspace_sweep_targets(
         .collect()
 }
 
-/// Replaces the symbol projection from the committed immutable publication.
-pub(crate) fn refresh_symbol_table_from_publication(state: &mut ServerState) {
-    let model = Arc::clone(state.session.current());
-    let mut symbols = Vec::new();
-    let mut uris = state.index.keys().cloned().collect::<Vec<_>>();
-    uris.sort();
-    for uri in uris {
-        symbols.extend(crate::language::symbol_entries_for_uri(&model, &uri));
+/// The symbol projection of one admitted publication over its published source set.
+///
+/// Its inputs are the two immutable handles the admission barrier installs together, so the
+/// table is a pure function of them. It is built on first use, because most sessions never ask
+/// for a whole-workspace symbol list, and a large workspace holds hundreds of thousands of
+/// entries. Holding the inputs adds no retention: both are the barrier's current handles, and the
+/// next admission replaces this value in the same actor turn.
+#[derive(Default)]
+pub(crate) struct SemanticSymbols {
+    inputs: Option<SymbolInputs>,
+    table: std::sync::OnceLock<Box<[SymbolEntry]>>,
+}
+
+struct SymbolInputs {
+    model: Arc<sysml_query::resolved_slice::PublishedModel>,
+    index: Arc<std::collections::HashMap<Url, IndexEntry>>,
+}
+
+impl SemanticSymbols {
+    /// Every symbol of the publication, ordered by document URI.
+    pub(crate) fn entries(&self) -> &[SymbolEntry] {
+        self.table.get_or_init(|| {
+            let Some(SymbolInputs { model, index }) = &self.inputs else {
+                return Box::default();
+            };
+            let mut uris = index.keys().collect::<Vec<_>>();
+            uris.sort();
+            let mut symbols = Vec::new();
+            for uri in uris {
+                symbols.extend(crate::language::symbol_entries_for_uri(model, uri));
+            }
+            symbols.into_boxed_slice()
+        })
     }
-    state.semantic_symbols = Arc::from(symbols);
+
+    /// How many entries are materialized now. Reporting never forces the projection.
+    pub(crate) fn materialized_len(&self) -> usize {
+        self.materialized().map_or(0, <[SymbolEntry]>::len)
+    }
+
+    /// The entries if a request already built them.
+    pub(crate) fn materialized(&self) -> Option<&[SymbolEntry]> {
+        self.table.get().map(|table| &**table)
+    }
+}
+
+/// Replaces the symbol projection from the committed immutable publication.
+///
+/// Call after [`ServerState::publish_source_snapshot`] in the same actor turn, so the projection
+/// pairs the admitted model with the source set admitted alongside it.
+pub(crate) fn refresh_symbol_table_from_publication(state: &mut ServerState) {
+    state.semantic_symbols = Arc::new(SemanticSymbols {
+        inputs: Some(SymbolInputs {
+            model: Arc::clone(state.session.current()),
+            index: Arc::clone(&state.published_index),
+        }),
+        table: std::sync::OnceLock::new(),
+    });
 }
 
 pub(crate) fn supports_semantic_queries(lifecycle: SessionLifecycle) -> bool {

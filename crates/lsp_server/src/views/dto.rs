@@ -318,6 +318,7 @@ pub struct SysmlServerMemoryDto {
 #[derive(Debug, Serialize, ts_rs::TS)]
 pub struct SysmlServerCachesDto {
     pub documents: usize,
+    // Materialized workspace symbol entries; 0 until a request builds the projection.
     #[serde(rename = "symbolTables")]
     pub symbol_tables: usize,
     #[serde(rename = "semanticTokens")]
@@ -351,6 +352,7 @@ pub fn editor_status_typescript() -> String {
 #[derive(Debug, Serialize)]
 pub struct SysmlClearCacheResultDto {
     pub documents: usize,
+    // Materialized workspace symbol entries; 0 until a request builds the projection.
     #[serde(rename = "symbolTables")]
     pub symbol_tables: usize,
     #[serde(rename = "semanticTokens")]

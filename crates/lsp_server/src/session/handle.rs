@@ -73,7 +73,12 @@ mod publication_tests {
                 if !symbols.is_empty()
         ));
         assert_eq!(
-            snapshot.semantic_symbols.len(),
+            snapshot.semantic_symbols.materialized_len(),
+            0,
+            "admission must not build the workspace symbol projection eagerly"
+        );
+        assert_eq!(
+            snapshot.semantic_symbols.entries().len(),
             crate::language::symbol_entries_for_uri(snapshot.session.current(), &uri).len(),
             "the actor must publish the model and its semantic projection together"
         );
@@ -272,6 +277,7 @@ mod publication_tests {
             assert_eq!(
                 snapshot
                     .semantic_symbols
+                    .entries()
                     .iter()
                     .filter(|symbol| symbol.uri == uri)
                     .count(),
