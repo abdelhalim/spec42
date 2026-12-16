@@ -26,7 +26,14 @@ fn main() -> ExitCode {
 }
 
 fn run() -> ExitCode {
-    let runtime = tokio::runtime::Runtime::new().expect("failed to build tokio runtime");
+    if let Err(error) = sysml_query::syntax::install_parser_worker_pool() {
+        eprintln!("spec42: keeping the existing worker pool: {error}");
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(sysml_query::syntax::PARSER_THREAD_STACK_SIZE)
+        .build()
+        .expect("failed to build tokio runtime");
     runtime.block_on(async {
         init_tracing();
         let cli = Cli::parse();

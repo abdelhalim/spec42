@@ -21,6 +21,27 @@ pub use keywords::{is_reserved_keyword, reserved_keywords, RESERVED_KEYWORDS};
 pub(crate) use parsed::parser_name_language;
 pub use parsed::{ParsedSource, PreparedSyntax, SyntaxAuthority};
 
+/// Stack reservation for every thread that may parse a document.
+///
+/// The parser acquires a fresh 16 MiB stack segment (`stacker::maybe_grow`) whenever less than
+/// 1.75 MiB of stack remains at a brace body or body member. On a default 2 MiB worker thread that
+/// threshold is crossed after a few nesting levels, so a deeply nested document maps and unmaps a
+/// segment for every member at that depth: 2-3x the parse time, and worse under parallel parses.
+/// A reservation this size keeps a normal document on its thread's own stack. On Windows and Unix
+/// the reservation is address space only; pages are committed as they are touched.
+pub const PARSER_THREAD_STACK_SIZE: usize = 16 * 1024 * 1024;
+
+/// Install the process-wide Rayon pool with [`PARSER_THREAD_STACK_SIZE`] stacks.
+///
+/// Call once at process start, before any parallel work. Thread count and `RAYON_NUM_THREADS`
+/// handling are Rayon's defaults. Fails if the global pool was already initialised, in which case
+/// the existing pool stays in use; that only costs parse time.
+pub fn install_parser_worker_pool() -> Result<(), rayon::ThreadPoolBuildError> {
+    rayon::ThreadPoolBuilder::new()
+        .stack_size(PARSER_THREAD_STACK_SIZE)
+        .build_global()
+}
+
 fn top_level_package_names(document: &ParsedDocument) -> Vec<String> {
     document
         .elements
